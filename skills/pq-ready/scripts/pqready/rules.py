@@ -218,7 +218,7 @@ R("rs.ecdh", RS, r"\b(?:p256|p384|p521|k256)::ecdh::(?:EphemeralSecret|SharedSec
   "high", "key-agreement", "ECDH", "ECDH key agreement (RustCrypto)", WHY_KA, FIX_KEM, RS_REF)
 R("rs.ring-agreement", RS, r"\b(?:ring::)?agreement::(X25519|ECDH_P256|ECDH_P384)\b",
   "high", "key-agreement", "ECDH", "ECDH or X25519 key agreement (ring or aws-lc-rs)", WHY_KA, FIX_KEM, RS_REF,
-  requires=r"\bring\b|\baws_lc_rs\b",
+  requires=r"\bring::|\baws_lc_rs::|\buse\s+(?:ring|aws_lc_rs)\b",
   classify=lambda m: {"algorithm": "X25519" if m.group(1) == "X25519" else "ECDH"})
 R("rs.ring-sign", RS, r"\b(?:signature::)?(RSA_PKCS1_SHA256|RSA_PKCS1_SHA384|RSA_PKCS1_SHA512|RSA_PSS_SHA256|RSA_PSS_SHA384|RSA_PSS_SHA512"
   r"|ECDSA_P256_SHA256_ASN1_SIGNING|ECDSA_P256_SHA256_FIXED_SIGNING|ECDSA_P384_SHA384_ASN1_SIGNING|ECDSA_P384_SHA384_FIXED_SIGNING)\b"

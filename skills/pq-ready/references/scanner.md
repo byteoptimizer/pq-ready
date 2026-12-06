@@ -60,9 +60,10 @@ reference file with details.
   requires `test` (for example `#[cfg(test)] mod tests { }`) count as test
   code.
 - A rustls version or crypto provider read from Cargo.lock only becomes a
-  finding when a Cargo.toml in the same workspace uses rustls as a normal
-  dependency (directly or through a rustls feature). Lockfiles also list
-  optional and test-only crates, so otherwise it is a "could not check" item.
+  finding when a Cargo.toml in the same workspace mentions rustls outside dev
+  and build dependencies (a dependency, a feature, a workspace dependency) or
+  depends on a crate that always uses rustls. Lockfiles also list test-only
+  crates, so otherwise it is a "could not check" item.
 - Versions that cannot be decided (floating Docker tags, version ranges,
   releases outside the verified tables) go to "could not check" instead of
   becoming findings or disappearing.
@@ -117,8 +118,9 @@ Reads: Python, Go, Rust, JavaScript and TypeScript (also `.svelte`, `.vue`),
 Java, Kotlin, C#, PHP, Ruby; nginx, Apache, Caddy, HAProxy, OpenSSH, Postfix
 and Dovecot configs (including `.template`, `.j2` and similar); Dockerfiles;
 go.mod, package.json, `.nvmrc`, `.node-version`, `.tool-versions`, Cargo.lock
-and Cargo.toml, container images named in Compose files and Kubernetes
-manifests (CI pipeline files are left out because their images only build),
+and Cargo.toml, container images in Compose and stack files (a top-level
+`services:` key) and Kubernetes manifests (CI pipeline files are left out
+because their images only build),
 Python requirements and lock files, Gemfile.lock, composer files, pom.xml,
 Gradle files, .NET project files; YAML, TOML, properties, shell and Terraform
 files for a few settings (GODEBUG, JDK TLS properties, Traefik, Envoy,

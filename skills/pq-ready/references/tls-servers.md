@@ -33,8 +33,7 @@ must be enabled everywhere you want them. Facts checked on 2026-12-07.
 TLS 1.2 cipher lists are a separate, classical concern. OpenSSL's `DEFAULT`,
 `HIGH` and `ALL` lists include static RSA key exchange suites, which have no
 forward secrecy; run `openssl ciphers -v HIGH` and look for `Kx=RSA` to see
-them. Add `!kRSA` if you want them gone. `HIGH` and `ALL` also include
-anonymous suites unless the string has `!aNULL`.
+them. Add `!kRSA` if you want them gone.
 
 The hybrid key share is larger than a classical one (1216 bytes from the
 client for X25519MLKEM768: a 1184 byte ML-KEM-768 encapsulation key plus 32

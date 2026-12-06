@@ -111,7 +111,8 @@ class StyleTest(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_license_and_credit(self):
-        self.assertIn("Copyright (c) 2026 Byte Optimizer LLC", open(os.path.join(REPO, "LICENSE")).read())
+        with open(os.path.join(REPO, "LICENSE")) as fh:
+            self.assertIn("Copyright (c) 2026 Byte Optimizer LLC", fh.read())
         readme = open(os.path.join(REPO, "README.md"), encoding="utf-8").read()
         for url in ("https://byteoptimizer.com", "https://onscanner.com"):
             self.assertIn(url, readme)

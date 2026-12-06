@@ -88,6 +88,8 @@ class DockerTest(unittest.TestCase):
     def test_final_stage_variable_listed_once(self):
         res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM node:${V}\n")
         self.assertEqual(len(res.unchecked), 1)
+        res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM node:${V} AS base\nRUN x\nFROM base\n")
+        self.assertEqual(len(res.unchecked), 1)
 
     def test_scratch_final_stage(self):
         res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM golang:1.25 AS b\nFROM scratch\n")
@@ -150,11 +152,15 @@ class LockfileTest(unittest.TestCase):
         use = versions.cargo_manifest_uses_rustls
         self.assertTrue(use('[dependencies]\nureq = "2"\n'))
         self.assertFalse(use('[dependencies]\nserde = "1"\n[[bin]]\nname = "rustls-demo"\n'))
-        self.assertFalse(use('[dependencies]\nreqwest = { version = "0.12", features = ["rustls-tls"], optional = true }\n'))
+        # Conservative: an optional dependency that mentions rustls still counts.
+        self.assertTrue(use('[dependencies]\nreqwest = { version = "0.12", features = ["rustls-tls"], optional = true }\n'))
+        self.assertTrue(use('[dependencies]\nreqwest = { version = "0.12", default-features = false, features = [\n  "json",\n  "rustls-tls",\n] }\n'))
+        self.assertTrue(use('[dependencies]\nreqwest.version = "0.12"\nreqwest.features = ["rustls-tls"]\n'))
+        self.assertTrue(use('[dependencies]\n"rustls" = "0.21"\n'))
+        self.assertTrue(use('[dependencies]\nreqwest = { version = "0.12", default-features = false }\n[features]\ndefault = ["tls"]\ntls = ["reqwest/rustls-tls"]\n'))
         root = '[workspace]\nmembers = ["app"]\n[workspace.dependencies]\nreqwest = { version = "0.12", features = ["rustls-tls"] }\n'
-        member = '[package]\nname = "app"\n[dependencies]\nreqwest.workspace = true\n'
-        self.assertTrue(versions.cargo_workspace_uses_rustls([root, member]))
-        self.assertFalse(versions.cargo_workspace_uses_rustls([root, '[dependencies]\nserde = "1"\n']))
+        self.assertTrue(versions.cargo_workspace_uses_rustls([root, '[dependencies]\nreqwest.workspace = true\n']))
+        self.assertFalse(use('[dependencies]\nreqwest = "0.12"\n[dev-dependencies]\nrustls = "0.23"\n[build-dependencies]\nhyper-rustls = "0.27"\n'))
 
     def test_lockfile_without_runtime_rustls_is_could_not_check(self):
         rep = engine.scan(os.path.join(_paths.FIXTURES, "versions", "rust_devonly"))
@@ -191,9 +197,17 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual([(u.line, u.what) for u in rep.unchecked], [(11, "redis:7")])
 
     def test_ci_pipelines_are_not_runtime_images(self):
-        for name in (".gitlab-ci.yml", ".circleci/config.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml"):
-            res = run(("settings", "hash"), name, "build:\n  image: node:18\n")
+        for name in (".gitlab-ci.yml", ".circleci/config.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml",
+                     ".github/workflows/docker-compose.yml"):
+            res = run(("settings", "hash"), name, "services:\n  db:\n    image: node:18\n")
             self.assertEqual((res.findings, res.unchecked), ([], []), name)
+        res = run(("settings", "hash"), "values.yaml", "image: node:18\n")
+        self.assertEqual(res.findings, [])
+
+    def test_stack_and_prefixed_compose_files(self):
+        for name in ("docker-stack.yml", "deploy/dev.docker-compose.yml"):
+            res = run(("settings", "hash"), name, "services:\n  web:\n    image: node:18.20.0\n")
+            self.assertEqual([f.rule_id for f in res.findings], ["node.version-old"], name)
 
     def test_kubernetes_manifest_images(self):
         text = "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          image: node:20.19.0\n"

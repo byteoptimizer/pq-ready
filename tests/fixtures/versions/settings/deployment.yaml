@@ -8,5 +8,7 @@ spec:
           env:
             - name: GODEBUG
               value: "http2client=0"
+            - name: GODEBUG
+              value: "tlsmlkem=0" # pq-expect: cfg.godebug-env=high
             - name: JAVA_TOOL_OPTIONS
               value: "-Djdk.tls.namedGroups=secp256r1,x25519" # pq-expect: cfg.jdk-groups=high

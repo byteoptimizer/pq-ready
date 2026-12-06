@@ -78,6 +78,25 @@ class StripTest(unittest.TestCase):
         self.assertEqual(len(st.comments), 150000)
         self.assertLess(time.time() - t0, 5.0)
 
+    def test_rust_cfg_test_predicates(self):
+        from pqready import engine
+        req = engine._requires_test
+        self.assertTrue(req("test"))
+        self.assertTrue(req("all(test, unix)"))
+        self.assertFalse(req("any(test, target_os = \"linux\")"))
+        self.assertFalse(req('feature = "test-utils"'))
+        self.assertFalse(req("not(test)"))
+        self.assertFalse(req("all(not(test), unix)"))
+
+    def test_rust_test_ranges(self):
+        from pqready import engine
+        arm = "match x {\n    #[cfg(test)]\n    A => a(),\n    B => {\n        prod();\n    }\n}\n"
+        self.assertEqual(engine.rust_test_ranges(arm), [])
+        fn = "#[cfg(test)]\nfn f(x: [u8; 4]) {\n    a();\n    b();\n}\nfn g() {}\n"
+        self.assertEqual(engine.rust_test_ranges(fn), [(1, 5)])
+        use = "#[cfg(test)]\nuse std::fmt;\nfn prod() {}\n"
+        self.assertEqual(engine.rust_test_ranges(use), [(1, 2)])
+
     def test_in_string(self):
         st = source.strip('a = "xyz" + b\n', "python")
         self.assertFalse(st.in_string(4))  # the opening quote

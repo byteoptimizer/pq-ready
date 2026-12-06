@@ -238,37 +238,56 @@ class _Lines:
 
 _GO_PATTERN_CACHE: Dict[Tuple[str, str], "re.Pattern[str]"] = {}
 RUST_USE = re.compile(r"[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s")
-RUST_CFG_TEST = re.compile(r"#\[cfg\(([^\]]*)\)\]")
+RUST_CFG_TEST = re.compile(r"#\[cfg\((.*?)\)\]\s*")
+RUST_ITEM = re.compile(r"(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const|extern(?:\s+\"\w+\")?)\s+)*"
+                       r"(mod|fn|impl|trait|struct|enum|union|use|const|static|type)\b")
+
+
+def _requires_test(pred: str) -> bool:
+    """`test`, or `all(...)` with a bare `test` and no `not(...)`/`any(...)` around it."""
+    pred = re.sub(r'"[^"]*"', '""', pred).strip()
+    if pred == "test":
+        return True
+    if not pred.startswith("all(") or re.search(r"\b(?:not|any)\s*\(", pred):
+        return False
+    return bool(re.search(r"(?<![\w-])test(?![\w-])", pred[4:]))
 
 
 def rust_test_ranges(code: str) -> List[Tuple[int, int]]:
-    """Line ranges of items under a cfg attribute that requires `test`:
-    `#[cfg(test)] mod tests { ... }`, `#[cfg(all(test, ...))] fn ...`, a
-    single `use` line, and so on. Comments are already removed; braces inside
-    string and char literals are ignored."""
+    """Line ranges of items under a cfg that requires `test`, for example
+    `#[cfg(test)] mod tests { ... }` or `#[cfg(all(test, unix))] fn helper()`.
+    Attributes on anything other than an item (match arms, fields) are
+    ignored. Comments are already removed; literals do not count."""
     st = source.strip(code, "rust")
-    braces = [m.start() for m in re.finditer(r"[{};]", code) if not st.in_string(m.start())]
     ranges = []
     for m in RUST_CFG_TEST.finditer(code):
-        pred = m.group(1)
-        if not re.search(r"\btest\b", pred) or re.search(r"\bnot\s*\([^)]*\btest\b", pred):
+        if not _requires_test(m.group(1)):
             continue
-        k = bisect.bisect_left(braces, m.end())
-        if k >= len(braces):
+        item = RUST_ITEM.match(code, m.end())
+        if not item:
             continue
-        end = braces[k]
-        if code[end] == "{":
-            depth = 0
-            for pos in braces[k:]:
-                ch = code[pos]
-                if ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = pos
-                        break
-        ranges.append((code.count("\n", 0, m.start()) + 1, code.count("\n", 0, end) + 1))
+        depth_round = depth_curly = 0
+        end = None
+        for pos in range(item.end(), len(code)):
+            ch = code[pos]
+            if ch not in "()[]{};" or st.in_string(pos):
+                continue
+            if ch in "([":
+                depth_round += 1
+            elif ch in ")]":
+                depth_round -= 1
+            elif ch == ";" and depth_round == 0 and depth_curly == 0:
+                end = pos
+                break
+            elif ch == "{" and depth_round == 0:
+                depth_curly += 1
+            elif ch == "}" and depth_round == 0:
+                depth_curly -= 1
+                if depth_curly == 0:
+                    end = pos
+                    break
+        if end is not None:
+            ranges.append((code.count("\n", 0, m.start()) + 1, code.count("\n", 0, end) + 1))
     return ranges
 
 

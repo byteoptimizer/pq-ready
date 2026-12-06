@@ -79,9 +79,6 @@ def cipher_issues(cipher_string: str) -> (List[str], List[str]):
             if not excluded & {"3DES", "MEDIUM"}:
                 legacy.append(tok)
                 continue
-        if up in ("ALL", "MEDIUM", "COMPLEMENTOFALL", "HIGH") and not excluded & {"ANULL", "ADH", "AECDH", "ALL"}:
-            legacy.append(tok + " (includes anonymous aNULL suites)")
-            continue
         # Static RSA suites are part of OpenSSL's DEFAULT, HIGH and ALL lists, so
         # keywords are not reported for that; only explicitly named suites are.
         if tok.startswith("@") or up in ("ALL", "MEDIUM", "COMPLEMENTOFALL", "HIGH", "DEFAULT", "COMPLEMENTOFDEFAULT",

@@ -320,6 +320,12 @@ def check_dockerfile(path: str, text: str, res: FileResult) -> None:
 
     if not stages:
         return
+    # The final stage is what runs. Follow stage references to its base image.
+    final = len(stages) - 1
+    seen = set()
+    while "parent" in stages[final] and final not in seen:
+        seen.add(final)
+        final = int(stages[final]["parent"])  # type: ignore[arg-type]
     for idx, st in enumerate(stages):
         if "parent" in st:
             continue
@@ -327,7 +333,7 @@ def check_dockerfile(path: str, text: str, res: FileResult) -> None:
         line = int(st["line"])  # type: ignore[arg-type]
         res.facts.append(Fact("image", name, tag, path, line, "n/a"))
         if "$" in tag or "$" in name:
-            if idx != len(stages) - 1:  # the final stage is reported by analyze_runtime_image
+            if idx != final:  # the image that runs is reported by analyze_runtime_image
                 res.unchecked.append(Unchecked(path, line, "image %s:%s" % (name, tag), "Built from a build argument without a default."))
             continue
         if name == "golang" or name.endswith("/golang"):
@@ -341,12 +347,6 @@ def check_dockerfile(path: str, text: str, res: FileResult) -> None:
             else:
                 res.unchecked.append(Unchecked(path, line, "%s:%s" % (name, tag), "Floating Go tag; the toolchain version depends on build time."))
 
-    # The final stage is what runs. Follow stage references to its base image.
-    final = len(stages) - 1
-    seen = set()
-    while "parent" in stages[final] and final not in seen:
-        seen.add(final)
-        final = int(stages[final]["parent"])  # type: ignore[arg-type]
     line = int(stages[-1]["line"])  # type: ignore[arg-type]
     analyze_runtime_image(path, line, str(stages[final]["ref"]), res)
 
@@ -421,9 +421,11 @@ def analyze_runtime_image(path: str, line: int, ref: str, res: FileResult) -> No
 
 # --------------------------------------------------------------- environment-style settings (any text file)
 def _check_env_text(path: str, line: int, s: str, res: FileResult) -> None:
-    for m in re.finditer(r"GODEBUG[=:\s\"']+([^\s\"']+)", s):
-        if _godebug_off(m.group(1)):
-            res.findings.append(hit("cfg.godebug-env", path, line, detail=m.group(1)))
+    # tlsmlkem is a Go GODEBUG key, so it is matched on its own as well: in
+    # Kubernetes env lists the GODEBUG name and its value sit on separate lines.
+    m = re.search(r"\btlsmlkem\s*=\s*0\b", s)
+    if m:
+        res.findings.append(hit("cfg.godebug-env", path, line, detail=m.group(0)))
     m = re.search(r"--tls-max-v1\.[0-2]\b", s)
     if m:
         res.findings.append(hit("cfg.node-tls-max", path, line, detail=m.group(0)))
@@ -435,16 +437,17 @@ def _check_env_text(path: str, line: int, s: str, res: FileResult) -> None:
         res.findings.append(hit("cfg.jdk-protocols", path, line, detail=m.group(0)))
 
 
-COMPOSE_NAME = re.compile(r"(?:^|/)(?:docker-)?compose(?:[\w.-]*)?\.ya?ml$|\.compose\.ya?ml$")
+CI_PATH = re.compile(r"(?:^|/)(?:\.github|\.circleci|\.buildkite|\.woodpecker|\.tekton)/|(?:^|/)(?:\.gitlab-ci|bitbucket-pipelines|"
+                     r"azure-pipelines|\.drone|\.travis|cloudbuild|appveyor|\.woodpecker)[\w.-]*\.ya?ml$", re.I)
 
 
 def _runs_containers(path: str, text: str) -> bool:
-    """Compose files and Kubernetes manifests name images that run in
-    production. CI pipeline files (GitHub, GitLab, CircleCI and others) also
-    use `image:`, but for build containers, so they are not matched."""
-    if not path.endswith((".yml", ".yaml")):
+    """Compose and stack files (a top-level `services:` key) and Kubernetes
+    manifests (`apiVersion:` and `kind:`) name images that run. CI pipeline
+    files also use `image:`, but for build containers, so they are left out."""
+    if not path.endswith((".yml", ".yaml")) or CI_PATH.search(path):
         return False
-    if COMPOSE_NAME.search(path.lower()):
+    if re.search(r"(?m)^services:\s*$", text):
         return True
     return bool(re.search(r"(?m)^apiVersion:\s*\S", text) and re.search(r"(?m)^kind:\s*\S", text))
 
@@ -458,7 +461,7 @@ def check_settings(path: str, text: str, res: FileResult) -> None:
             if im and not im.group(1).startswith(("{", "[")):
                 res.facts.append(Fact("image", _parse_image(im.group(1))[0], _parse_image(im.group(1))[1], path, i, "n/a"))
                 analyze_runtime_image(path, i, im.group(1), res)
-        if "GODEBUG" in line or "--tls-max-v1" in line or "jdk.tls." in line:
+        if "tlsmlkem" in line or "--tls-max-v1" in line or "jdk.tls." in line:
             _check_env_text(path, i, line, res)
         m = re.search(r"\b(ssl-protocols|ssl-ecdh-curve)\s*:\s*[\"']?([^\"'\n#]+)", line)
         if m:
@@ -491,70 +494,41 @@ def check_settings(path: str, text: str, res: FileResult) -> None:
 
 
 # --------------------------------------------------------------- lockfiles and manifests
-DEP_SECTION = re.compile(r"^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)(?:\.([\w-]+))?$")
 # Crates that always speak TLS through rustls, so depending on them is runtime use.
-RUSTLS_ALWAYS = {"rustls", "tokio-rustls", "hyper-rustls", "quinn", "ureq"}
+RUSTLS_ALWAYS = ("rustls", "tokio-rustls", "hyper-rustls", "quinn", "ureq")
+RUNTIME_SECTION = re.compile(r"^(?:target\..+\.)?dependencies(?:\..+)?$|^workspace\.dependencies(?:\..+)?$|^features$")
 
 
-def cargo_manifest_deps(text: str) -> Tuple[Dict[str, bool], Dict[str, bool]]:
-    """Parse a Cargo.toml into (runtime deps, workspace deps), each mapping a
-    crate name to whether its entry mentions rustls. Dev, build and optional
-    dependencies are left out of the runtime map."""
-    runtime: Dict[str, bool] = {}
-    workspace: Dict[str, bool] = {}
-    section, table = "", ""
-    entries: List[Tuple[str, str, str]] = []  # (section, name, text)
+def cargo_manifest_uses_rustls(text: str) -> bool:
+    """True when a Cargo.toml mentions rustls outside dev and build
+    dependencies: in [dependencies] (any form, including features and
+    multi-line arrays), [target.*.dependencies], [workspace.dependencies] or
+    [features], or depends on a crate that always uses rustls. This leans
+    towards keeping a lockfile finding: it may count an optional dependency
+    that is never enabled, but it does not drop real runtime use."""
+    in_runtime = False
     for raw in text.split("\n"):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
         if line.startswith("["):
             hdr = line.strip("[] ").replace("'", "").replace('"', "")
-            section, table = "", ""
-            m = DEP_SECTION.match(hdr)
-            if m:
-                section, table = m.group(1), m.group(2) or ""
-            elif hdr == "workspace.dependencies":
-                section = "workspace"
-            elif hdr.startswith("workspace.dependencies."):
-                section, table = "workspace", hdr.split(".", 2)[2]
-            if table:
-                entries.append((section, table, ""))
-            continue
-        if not section:
-            continue
-        if table:
-            name, body = entries[-1][1], entries[-1][2] + " " + line
-            entries[-1] = (section, name, body)
-            continue
-        m = re.match(r"^([\w-]+)(\.workspace)?\s*=\s*(.*)$", line)
-        if m:
-            entries.append((section, m.group(1), m.group(3) + (" workspace = true" if m.group(2) else "")))
-    for sec, name, body in entries:
-        mentions = "rustls" in name or "rustls" in body or name in RUSTLS_ALWAYS
-        if sec == "workspace":
-            workspace[name] = mentions
-        elif sec == "dependencies" and not re.search(r"\boptional\s*=\s*true\b", body):
-            runtime[name] = mentions
-    return runtime, workspace
-
-
-def cargo_workspace_uses_rustls(manifests: List[str]) -> bool:
-    """True when any manifest uses rustls at runtime, resolving
-    `name.workspace = true` against [workspace.dependencies]."""
-    parsed = [cargo_manifest_deps(t) for t in manifests]
-    ws: Dict[str, bool] = {}
-    for _, w in parsed:
-        ws.update(w)
-    for runtime, _ in parsed:
-        for name, mentions in runtime.items():
-            if mentions or ws.get(name, False) or name in RUSTLS_ALWAYS:
+            in_runtime = bool(RUNTIME_SECTION.match(hdr))
+            if in_runtime and "rustls" in hdr:
                 return True
+            continue
+        if not in_runtime:
+            continue
+        if "rustls" in line:
+            return True
+        key = re.match(r'^"?([\w-]+)"?\s*(?:\.|=)', line)
+        if key and key.group(1) in RUSTLS_ALWAYS:
+            return True
     return False
 
 
-def cargo_manifest_uses_rustls(text: str) -> bool:
-    return cargo_workspace_uses_rustls([text])
+def cargo_workspace_uses_rustls(manifests: List[str]) -> bool:
+    return any(cargo_manifest_uses_rustls(t) for t in manifests)
 
 
 def check_cargo_lock(path: str, text: str, res: FileResult) -> None:
