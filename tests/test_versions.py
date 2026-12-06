@@ -1,0 +1,156 @@
+"""Version awareness: the version alone often decides whether hybrid key
+exchange is on. Unknown versions must show up as "could not check"."""
+
+import unittest
+
+import _paths  # noqa: F401
+from pqready import engine, versions
+from pqready.model import FileResult
+
+
+def run(kind, rel, text):
+    return engine.scan_file(rel, text, kind, set())
+
+
+class GoTest(unittest.TestCase):
+    def test_go_line_thresholds(self):
+        for line, expect in (("go 1.23", True), ("go 1.23.4", True), ("go 1.24", False), ("go 1.26.1", False), ("go 1.9", True)):
+            res = FileResult()
+            versions.check_gomod("go.mod", "module m\n\n%s\n" % line, res)
+            self.assertEqual(any(f.rule_id == "go.version-old" for f in res.findings), expect, line)
+
+    def test_godebug_default_below_124(self):
+        res = FileResult()
+        versions.check_gomod("go.mod", "module m\ngo 1.25\ngodebug default=go1.22\n", res)
+        self.assertEqual([f.rule_id for f in res.findings], ["go.godebug-off"])
+
+    def test_godebug_unrelated_setting_is_fine(self):
+        res = FileResult()
+        versions.check_gomod("go.mod", "module m\ngo 1.25\ngodebug (\n\thttp2client=0\n\tdefault=go1.25\n)\n", res)
+        self.assertEqual(res.findings, [])
+
+
+class DockerTest(unittest.TestCase):
+    def test_os_from_tags(self):
+        cases = {
+            ("python", "3.12-slim-bookworm"): ("debian", "12"),
+            ("python", "3.13-trixie"): ("debian", "13"),
+            ("node", "22-alpine3.21"): ("alpine", "3.21"),
+            ("debian", "bookworm-slim"): ("debian", "12"),
+            ("debian", "12.7"): ("debian", "12"),
+            ("ubuntu", "noble"): ("ubuntu", "24.04"),
+            ("ubuntu", "26.04"): ("ubuntu", "26.04"),
+            ("mcr.microsoft.com/dotnet/aspnet", "10.0-noble"): ("ubuntu", "24.04"),
+            ("python", "3.12-slim"): None,
+            ("alpine", "latest"): None,
+        }
+        for (name, tag), want in cases.items():
+            self.assertEqual(versions.image_os(name, tag), want, (name, tag))
+
+    def test_floating_tag_is_could_not_check(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM python:3.12-slim\n")
+        self.assertEqual(res.findings, [])
+        self.assertEqual(len(res.unchecked), 1)
+        self.assertIn("does not pin the OS release", res.unchecked[0].why)
+
+    def test_unknown_os_release_is_could_not_check(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM alpine:3.18\n")
+        self.assertEqual(res.findings, [])
+        self.assertIn("not in the verified OpenSSL table", res.unchecked[0].why)
+
+    def test_only_final_stage_os_counts(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile",
+                  "FROM debian:bookworm AS build\nRUN make\nFROM debian:trixie-slim\n")
+        self.assertEqual(res.findings, [])
+
+    def test_stage_reference_follows_parent(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile",
+                  "FROM ubuntu:22.04 AS base\nRUN apt-get update\nFROM base\nCMD [\"app\"]\n")
+        self.assertEqual([(f.rule_id, f.line) for f in res.findings], [("docker.openssl-old", 3)])
+
+    def test_registry_prefix_and_digest(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile",
+                  "FROM docker.io/library/nginx:1.27-bookworm@sha256:abc\n")
+        self.assertEqual([(f.rule_id, f.tier) for f in res.findings], [("docker.openssl-old", "high")])
+
+    def test_platform_flag_and_arg_default(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile",
+                  "ARG NODE=20.18.0\nFROM --platform=linux/amd64 node:${NODE}-bookworm-slim\n")
+        self.assertEqual([f.rule_id for f in res.findings], ["node.version-old"])
+
+    def test_scratch_final_stage(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM golang:1.25 AS b\nFROM scratch\n")
+        self.assertEqual(res.findings, [])
+
+
+class NodeTest(unittest.TestCase):
+    def test_status_table(self):
+        st = versions.node_status
+        self.assertEqual(st((22, 19, 0)), "no")
+        self.assertEqual(st((22, 20, 0)), "yes")
+        self.assertEqual(st((24, 4, 1)), "no")
+        self.assertEqual(st((24, 5, 0)), "yes")
+        self.assertEqual(st((23, 11, 0)), "no")
+        self.assertEqual(st((20, 19, 0)), "no")
+        self.assertEqual(st((26,)), "yes")  # every 26.x bundles OpenSSL 3.5
+        self.assertEqual(st((25,)), "yes")
+        self.assertEqual(st((24,)), "floating")
+        self.assertEqual(st((22,)), "floating")
+        self.assertEqual(st((27, 0, 0)), "unknown")
+
+    def test_lts_alias_is_could_not_check(self):
+        res = run(("nodever", ""), ".nvmrc", "lts/*\n")
+        self.assertEqual(res.findings, [])
+        self.assertEqual(len(res.unchecked), 1)
+
+    def test_engines_range_is_inventory_only(self):
+        res = run(("packagejson", ""), "package.json", '{"engines": {"node": ">=18"}}')
+        self.assertEqual(res.findings, [])
+        self.assertEqual(res.facts[0].name, "Node.js (engines range)")
+
+
+class LockfileTest(unittest.TestCase):
+    def lock(self, *pkgs):
+        return "version = 3\n\n" + "\n".join('[[package]]\nname = "%s"\nversion = "%s"\n' % p for p in pkgs)
+
+    def test_rustls_thresholds(self):
+        cases = [
+            ((("rustls", "0.21.12"), ("ring", "0.17.8")), "rust.rustls-old"),
+            ((("rustls", "0.23.22"), ("aws-lc-rs", "1.12.0")), "rust.rustls-old"),
+            ((("rustls", "0.23.27"), ("aws-lc-rs", "1.13.0")), None),
+            ((("rustls", "0.23.31"), ("ring", "0.17.8")), "rust.rustls-ring-only"),
+            ((("rustls", "0.23.31"), ("ring", "0.17.8"), ("aws-lc-rs", "1.13.0")), None),
+        ]
+        for pkgs, want in cases:
+            res = run(("cargolock", ""), "Cargo.lock", self.lock(*pkgs))
+            got = [f.rule_id for f in res.findings]
+            self.assertEqual(got, [want] if want else [], pkgs)
+
+    def test_two_versions_of_a_crate_keep_their_own_lines(self):
+        res = run(("cargolock", ""), "Cargo.lock", self.lock(("ring", "0.16.20"), ("ring", "0.17.14")))
+        self.assertEqual(sorted(f.line for f in res.facts if f.name == "ring"), [5, 9])
+
+    def test_python_cryptography_note(self):
+        res = run(("pydeps", ""), "requirements.txt", "cryptography==46.0.3\nrequests>=2\n")
+        self.assertEqual(res.findings, [])
+        self.assertIn("48.0.0", res.facts[0].note)
+
+    def test_poetry_lock(self):
+        res = run(("pydeps", ""), "poetry.lock", '[[package]]\nname = "cryptography"\nversion = "51.0.1"\n')
+        self.assertEqual(res.facts[0].version, "51.0.1")
+        self.assertEqual(res.facts[0].note, "")
+
+
+class SettingsTest(unittest.TestCase):
+    def test_envoy_curves_inline_and_list(self):
+        res = run(("settings", "hash"), "envoy.yaml",
+                  "tls_params:\n  ecdh_curves: [X25519, P-256]\nother:\n  ecdh_curves:\n    - X25519MLKEM768\n    - X25519\n")
+        self.assertEqual([(f.rule_id, f.line) for f in res.findings], [("cfg.envoy-curves", 2)])
+
+    def test_elb_pq_policy_is_fine(self):
+        res = run(("settings", "hash"), "lb.yaml", "SslPolicy: ELBSecurityPolicy-TLS13-1-3-PQ-2025-09\n")
+        self.assertEqual(res.findings, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

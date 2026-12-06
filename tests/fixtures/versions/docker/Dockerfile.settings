@@ -1,0 +1,6 @@
+FROM debian:trixie-slim
+# ENV GODEBUG=tlsmlkem=0 in a comment does not count
+# pq-expect-next: cfg.godebug-env=high
+ENV GODEBUG=tlsmlkem=0
+# pq-expect-next: cfg.node-tls-max=high
+CMD ["node", "--tls-max-v1.2", "server.js"]

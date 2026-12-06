@@ -1,0 +1,19 @@
+{
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+legacy.example.test {
+	tls {
+		protocols tls1.2 tls1.2 # pq-expect: tls.no-tls13=high
+		curves x25519 secp256r1 # pq-expect: tls.groups-pinned=high
+	}
+}
+
+modern.example.test {
+	tls {
+		protocols tls1.2
+		curves x25519mlkem768 x25519
+	}
+}

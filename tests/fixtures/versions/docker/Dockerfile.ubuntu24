@@ -1,0 +1,2 @@
+# pq-expect-next: docker.openssl-old=medium
+FROM ubuntu:24.04

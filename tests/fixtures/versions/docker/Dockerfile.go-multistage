@@ -1,0 +1,8 @@
+ARG GO_VERSION=1.23
+# pq-expect-next: go.version-old=high
+FROM golang:${GO_VERSION}-bookworm AS build
+WORKDIR /src
+RUN go build -o /app .
+
+FROM gcr.io/distroless/static-debian12
+COPY --from=build /app /app

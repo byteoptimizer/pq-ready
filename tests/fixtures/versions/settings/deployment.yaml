@@ -1,0 +1,12 @@
+apiVersion: apps/v1
+kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: GODEBUG
+              value: "http2client=0"
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Djdk.tls.namedGroups=secp256r1,x25519" # pq-expect: cfg.jdk-groups=high

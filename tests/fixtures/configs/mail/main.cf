@@ -1,0 +1,3 @@
+smtpd_tls_security_level = may
+# pq-expect-next: mail.groups-pinned=high
+tls_eecdh_auto_curves = X25519 prime256v1

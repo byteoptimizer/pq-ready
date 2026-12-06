@@ -1,0 +1,5 @@
+server {
+    listen 443 ssl;
+    ssl_protocols ${NGINX_SSL_PROTOCOLS};
+    ssl_conf_command Curves X25519:secp384r1; # pq-expect: tls.groups-pinned=high
+}

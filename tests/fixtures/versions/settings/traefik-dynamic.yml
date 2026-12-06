@@ -1,0 +1,11 @@
+tls:
+  options:
+    legacy:
+      curvePreferences: # pq-expect: cfg.traefik-curves=high
+        - CurveP521
+        - CurveP384
+    modern:
+      curvePreferences:
+        - X25519MLKEM768
+        - X25519
+      maxVersion: VersionTLS13

@@ -1,0 +1,2 @@
+# pq-expect-next: caddy.version-old=high
+FROM caddy:2.9.1-alpine

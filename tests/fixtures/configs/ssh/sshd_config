@@ -1,0 +1,6 @@
+Port 22
+PermitRootLogin no
+# pq-expect-next: ssh.kex-classical=high
+KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256
+# pq-expect-next: ssh.legacy-cipher=low
+Ciphers +3des-cbc

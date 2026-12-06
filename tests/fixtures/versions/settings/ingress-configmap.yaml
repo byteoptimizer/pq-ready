@@ -1,0 +1,5 @@
+apiVersion: v1
+kind: ConfigMap
+data:
+  ssl-protocols: "TLSv1.2" # pq-expect: cfg.ingress-nginx=high
+  ssl-ecdh-curve: "auto"

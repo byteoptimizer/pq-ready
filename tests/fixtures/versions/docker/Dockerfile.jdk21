@@ -1,0 +1,3 @@
+FROM maven:3.9-eclipse-temurin-21 AS build
+# pq-expect-next: jdk.version-old=medium
+FROM eclipse-temurin:21-jre-jammy

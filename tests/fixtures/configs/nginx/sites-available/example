@@ -1,0 +1,4 @@
+server {
+    server_name example.test;
+    ssl_protocols TLSv1 TLSv1.1 TLSv1.2; # pq-expect: tls.no-tls13=high
+}

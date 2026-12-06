@@ -1,0 +1,2 @@
+# pq-expect-next: node.version-old=high
+FROM node:20-alpine

@@ -1,0 +1,2 @@
+# pq-expect-next: node.version-old=high
+FROM node:22.11.0-bookworm-slim
