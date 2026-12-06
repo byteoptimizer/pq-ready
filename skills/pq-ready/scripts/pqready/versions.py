@@ -327,7 +327,8 @@ def check_dockerfile(path: str, text: str, res: FileResult) -> None:
         line = int(st["line"])  # type: ignore[arg-type]
         res.facts.append(Fact("image", name, tag, path, line, "n/a"))
         if "$" in tag or "$" in name:
-            res.unchecked.append(Unchecked(path, line, "image %s:%s" % (name, tag), "Built from a build argument without a default."))
+            if idx != len(stages) - 1:  # the final stage is reported by analyze_runtime_image
+                res.unchecked.append(Unchecked(path, line, "image %s:%s" % (name, tag), "Built from a build argument without a default."))
             continue
         if name == "golang" or name.endswith("/golang"):
             v = _vtuple(tag)
@@ -434,9 +435,23 @@ def _check_env_text(path: str, line: int, s: str, res: FileResult) -> None:
         res.findings.append(hit("cfg.jdk-protocols", path, line, detail=m.group(0)))
 
 
+COMPOSE_NAME = re.compile(r"(?:^|/)(?:docker-)?compose(?:[\w.-]*)?\.ya?ml$|\.compose\.ya?ml$")
+
+
+def _runs_containers(path: str, text: str) -> bool:
+    """Compose files and Kubernetes manifests name images that run in
+    production. CI pipeline files (GitHub, GitLab, CircleCI and others) also
+    use `image:`, but for build containers, so they are not matched."""
+    if not path.endswith((".yml", ".yaml")):
+        return False
+    if COMPOSE_NAME.search(path.lower()):
+        return True
+    return bool(re.search(r"(?m)^apiVersion:\s*\S", text) and re.search(r"(?m)^kind:\s*\S", text))
+
+
 def check_settings(path: str, text: str, res: FileResult) -> None:
     """YAML, TOML, properties, shell and env-template files."""
-    compose_like = path.endswith((".yml", ".yaml")) and "/.github/" not in "/" + path  # CI service containers are not production
+    compose_like = _runs_containers(path, text)
     for i, line in enumerate(text.split("\n"), 1):
         if compose_like:
             im = re.match(r"^[ \t]*-?[ \t]*image:[ \t]*[\"']?([^\s\"'#]+:[^\s\"'#]+|[a-z0-9][\w./-]*)[\"']?[ \t]*$", line)
@@ -476,33 +491,70 @@ def check_settings(path: str, text: str, res: FileResult) -> None:
 
 
 # --------------------------------------------------------------- lockfiles and manifests
-RUNTIME_DEP_SECTION = re.compile(r"^(?:target\..+\.)?dependencies$")
 DEP_SECTION = re.compile(r"^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)(?:\.([\w-]+))?$")
+# Crates that always speak TLS through rustls, so depending on them is runtime use.
+RUSTLS_ALWAYS = {"rustls", "tokio-rustls", "hyper-rustls", "quinn", "ureq"}
 
 
-def cargo_manifest_uses_rustls(text: str) -> bool:
-    """True when a Cargo.toml names rustls for runtime use: rustls or a
-    *-rustls crate as a normal dependency, or a normal dependency with a
-    rustls feature (for example reqwest with rustls-tls). Dev and build
-    dependencies do not count."""
-    section, table_runtime = "", False
+def cargo_manifest_deps(text: str) -> Tuple[Dict[str, bool], Dict[str, bool]]:
+    """Parse a Cargo.toml into (runtime deps, workspace deps), each mapping a
+    crate name to whether its entry mentions rustls. Dev, build and optional
+    dependencies are left out of the runtime map."""
+    runtime: Dict[str, bool] = {}
+    workspace: Dict[str, bool] = {}
+    section, table = "", ""
+    entries: List[Tuple[str, str, str]] = []  # (section, name, text)
     for raw in text.split("\n"):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
-        h = re.match(r"^\[([^\]]+)\]$", line)
-        if h:
-            m = DEP_SECTION.match(h.group(1).strip().replace("'", "").replace('"', ""))
-            section = m.group(1) if m else ""
-            table_runtime = bool(m and m.group(1) == "dependencies" and m.group(2))
-            if table_runtime and "rustls" in (m.group(2) or ""):
-                return True
+        if line.startswith("["):
+            hdr = line.strip("[] ").replace("'", "").replace('"', "")
+            section, table = "", ""
+            m = DEP_SECTION.match(hdr)
+            if m:
+                section, table = m.group(1), m.group(2) or ""
+            elif hdr == "workspace.dependencies":
+                section = "workspace"
+            elif hdr.startswith("workspace.dependencies."):
+                section, table = "workspace", hdr.split(".", 2)[2]
+            if table:
+                entries.append((section, table, ""))
             continue
-        if section == "dependencies" and ("rustls" in line):
-            return True
-        if table_runtime and "rustls" in line:
-            return True
+        if not section:
+            continue
+        if table:
+            name, body = entries[-1][1], entries[-1][2] + " " + line
+            entries[-1] = (section, name, body)
+            continue
+        m = re.match(r"^([\w-]+)(\.workspace)?\s*=\s*(.*)$", line)
+        if m:
+            entries.append((section, m.group(1), m.group(3) + (" workspace = true" if m.group(2) else "")))
+    for sec, name, body in entries:
+        mentions = "rustls" in name or "rustls" in body or name in RUSTLS_ALWAYS
+        if sec == "workspace":
+            workspace[name] = mentions
+        elif sec == "dependencies" and not re.search(r"\boptional\s*=\s*true\b", body):
+            runtime[name] = mentions
+    return runtime, workspace
+
+
+def cargo_workspace_uses_rustls(manifests: List[str]) -> bool:
+    """True when any manifest uses rustls at runtime, resolving
+    `name.workspace = true` against [workspace.dependencies]."""
+    parsed = [cargo_manifest_deps(t) for t in manifests]
+    ws: Dict[str, bool] = {}
+    for _, w in parsed:
+        ws.update(w)
+    for runtime, _ in parsed:
+        for name, mentions in runtime.items():
+            if mentions or ws.get(name, False) or name in RUSTLS_ALWAYS:
+                return True
     return False
+
+
+def cargo_manifest_uses_rustls(text: str) -> bool:
+    return cargo_workspace_uses_rustls([text])
 
 
 def check_cargo_lock(path: str, text: str, res: FileResult) -> None:

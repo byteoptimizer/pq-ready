@@ -85,6 +85,10 @@ class DockerTest(unittest.TestCase):
         res = run(("dockerfile", "dockerfile"), "Dockerfile", "ARG NODE_VERSION=24.6.0\nFROM node:${NODE_VERSION:-18}\n")
         self.assertEqual(res.findings, [])
 
+    def test_final_stage_variable_listed_once(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM node:${V}\n")
+        self.assertEqual(len(res.unchecked), 1)
+
     def test_scratch_final_stage(self):
         res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM golang:1.25 AS b\nFROM scratch\n")
         self.assertEqual(res.findings, [])
@@ -142,11 +146,22 @@ class LockfileTest(unittest.TestCase):
         self.assertFalse(use('[dependencies]\nreqwest = "0.12" # rustls is not used\n[dev-dependencies]\nrustls = "0.23"\n'))
         self.assertFalse(use('[build-dependencies]\nrustls = "0.23"\n'))
 
+    def test_cargo_manifest_edge_cases(self):
+        use = versions.cargo_manifest_uses_rustls
+        self.assertTrue(use('[dependencies]\nureq = "2"\n'))
+        self.assertFalse(use('[dependencies]\nserde = "1"\n[[bin]]\nname = "rustls-demo"\n'))
+        self.assertFalse(use('[dependencies]\nreqwest = { version = "0.12", features = ["rustls-tls"], optional = true }\n'))
+        root = '[workspace]\nmembers = ["app"]\n[workspace.dependencies]\nreqwest = { version = "0.12", features = ["rustls-tls"] }\n'
+        member = '[package]\nname = "app"\n[dependencies]\nreqwest.workspace = true\n'
+        self.assertTrue(versions.cargo_workspace_uses_rustls([root, member]))
+        self.assertFalse(versions.cargo_workspace_uses_rustls([root, '[dependencies]\nserde = "1"\n']))
+
     def test_lockfile_without_runtime_rustls_is_could_not_check(self):
         rep = engine.scan(os.path.join(_paths.FIXTURES, "versions", "rust_devonly"))
         self.assertEqual(rep.findings, [])
         self.assertEqual(len(rep.unchecked), 1)
         self.assertIn("cargo tree -i rustls", rep.unchecked[0].why)
+        self.assertEqual([x.hybrid_tls for x in rep.facts if x.name == "rustls"], ["unknown"])
 
     def test_two_versions_of_a_crate_keep_their_own_lines(self):
         res = run(("cargolock", ""), "Cargo.lock", self.lock(("ring", "0.16.20"), ("ring", "0.17.14")))
@@ -174,6 +189,18 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(sorted((f.rule_id, f.line) for f in rep.findings),
                          [("docker.openssl-old", 3), ("node.version-old", 9)])
         self.assertEqual([(u.line, u.what) for u in rep.unchecked], [(11, "redis:7")])
+
+    def test_ci_pipelines_are_not_runtime_images(self):
+        for name in (".gitlab-ci.yml", ".circleci/config.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml"):
+            res = run(("settings", "hash"), name, "build:\n  image: node:18\n")
+            self.assertEqual((res.findings, res.unchecked), ([], []), name)
+
+    def test_kubernetes_manifest_images(self):
+        text = "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          image: node:20.19.0\n"
+        res = run(("settings", "hash"), "k8s/web.yaml", text)
+        self.assertEqual([(f.rule_id, f.line) for f in res.findings], [("node.version-old", 8)])
+        res = run(("settings", "hash"), "compose.prod.yaml", "services:\n  web:\n    image: node:20.19.0\n")
+        self.assertEqual([f.rule_id for f in res.findings], ["node.version-old"])
 
     def test_elb_pq_policy_is_fine(self):
         res = run(("settings", "hash"), "lb.yaml", "SslPolicy: ELBSecurityPolicy-TLS13-1-3-PQ-2025-09\n")

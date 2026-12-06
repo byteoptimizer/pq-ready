@@ -238,27 +238,37 @@ class _Lines:
 
 _GO_PATTERN_CACHE: Dict[Tuple[str, str], "re.Pattern[str]"] = {}
 RUST_USE = re.compile(r"[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s")
-RUST_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+RUST_CFG_TEST = re.compile(r"#\[cfg\(([^\]]*)\)\]")
 
 
 def rust_test_ranges(code: str) -> List[Tuple[int, int]]:
-    """Line ranges of `#[cfg(test)] mod name { ... }` blocks (comments already removed)."""
+    """Line ranges of items under a cfg attribute that requires `test`:
+    `#[cfg(test)] mod tests { ... }`, `#[cfg(all(test, ...))] fn ...`, a
+    single `use` line, and so on. Comments are already removed; braces inside
+    string and char literals are ignored."""
+    st = source.strip(code, "rust")
+    braces = [m.start() for m in re.finditer(r"[{};]", code) if not st.in_string(m.start())]
     ranges = []
-    for m in RUST_TEST_MOD.finditer(code):
-        depth, i = 1, m.end()
-        while i < len(code) and depth:
-            c = code[i]
-            if c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
-            elif c == '"':  # skip string literals so braces inside them do not count
-                j = i + 1
-                while j < len(code) and code[j] != '"':
-                    j += 2 if code[j] == "\\" else 1
-                i = j
-            i += 1
-        ranges.append((code.count("\n", 0, m.start()) + 1, code.count("\n", 0, i) + 1))
+    for m in RUST_CFG_TEST.finditer(code):
+        pred = m.group(1)
+        if not re.search(r"\btest\b", pred) or re.search(r"\bnot\s*\([^)]*\btest\b", pred):
+            continue
+        k = bisect.bisect_left(braces, m.end())
+        if k >= len(braces):
+            continue
+        end = braces[k]
+        if code[end] == "{":
+            depth = 0
+            for pos in braces[k:]:
+                ch = code[pos]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = pos
+                        break
+        ranges.append((code.count("\n", 0, m.start()) + 1, code.count("\n", 0, end) + 1))
     return ranges
 
 
@@ -488,7 +498,7 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
     report = Report(root=root)
     go_main_dirs: Set[str] = set()
     gomods: List[Tuple[str, Finding]] = []
-    cargo_manifests: Dict[str, bool] = {}  # Cargo.toml path -> names rustls for runtime use
+    cargo_manifests: Dict[str, str] = {}  # Cargo.toml path -> text
     cargo_results: List[Tuple[str, FileResult]] = []
     for full, rel, kind in walk(root, opts, report):
         text = _read(full, rel, kind[0], opts, report)
@@ -496,7 +506,7 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
             continue
         report.files_scanned += 1
         if kind[0] == "cargotoml":
-            cargo_manifests[rel] = versions.cargo_manifest_uses_rustls(text)
+            cargo_manifests[rel] = text
             continue
         res = scan_file(rel, text, kind, go_main_dirs)
         report.findings.extend(res.findings)
@@ -528,7 +538,7 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
     return report
 
 
-def _resolve_cargo(report: Report, manifests: Dict[str, bool], results: List[Tuple[str, FileResult]]) -> None:
+def _resolve_cargo(report: Report, manifests: Dict[str, str], results: List[Tuple[str, FileResult]]) -> None:
     """A rustls entry in Cargo.lock only matters when the project uses rustls
     at runtime. Lockfiles also list test-only and optional dependencies, so a
     lockfile finding stays a finding only when a Cargo.toml in the same
@@ -538,11 +548,14 @@ def _resolve_cargo(report: Report, manifests: Dict[str, bool], results: List[Tup
         lock_dir = os.path.dirname(lock_rel)
         prefix = lock_dir + "/" if lock_dir else ""
         members = [m for m in manifests if m.startswith(prefix)]
-        direct = any(manifests[m] for m in members)
+        direct = versions.cargo_workspace_uses_rustls([manifests[m] for m in members])
         for f in [x for x in res.findings if x.rule_id in ("rust.rustls-old", "rust.rustls-ring-only")]:
             if direct:
                 continue
             report.findings.remove(f)
+            for fact in res.facts:  # the version is known, its runtime use is not
+                if fact.name == "rustls" and fact.line == f.line:
+                    fact.hybrid_tls = "unknown"
             why = ("no Cargo.toml in this workspace names rustls (or a rustls feature) as a normal dependency"
                    if members else "no Cargo.toml was found next to this lockfile")
             report.unchecked.append(Unchecked(
