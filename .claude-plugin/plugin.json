@@ -1,0 +1,13 @@
+{
+  "name": "pq-ready",
+  "version": "0.1.0",
+  "description": "Post-quantum migration assistant for coding agents: inventory, risk ranking, hybrid ML-KEM key exchange changes, verification and a readiness report with a CycloneDX CBOM.",
+  "author": {
+    "name": "Byte Optimizer LLC",
+    "url": "https://byteoptimizer.com"
+  },
+  "homepage": "https://github.com/byteoptimizer/pq-ready",
+  "repository": "https://github.com/byteoptimizer/pq-ready",
+  "license": "MIT",
+  "keywords": ["post-quantum", "pqc", "ml-kem", "ml-dsa", "tls", "cryptography", "cbom", "security"]
+}

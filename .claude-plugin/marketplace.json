@@ -1,0 +1,14 @@
+{
+  "name": "byteoptimizer",
+  "description": "Agent skills from Byte Optimizer, makers of OnScanner.",
+  "owner": {
+    "name": "Byte Optimizer LLC"
+  },
+  "plugins": [
+    {
+      "name": "pq-ready",
+      "source": "./",
+      "description": "Post-quantum migration assistant: inventory, risk ranking, hybrid ML-KEM key exchange changes, verification and a readiness report."
+    }
+  ]
+}
