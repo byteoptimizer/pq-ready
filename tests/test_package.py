@@ -92,7 +92,7 @@ class SkillTest(unittest.TestCase):
     def test_every_rule_documented_and_referenced(self):
         doc = open(os.path.join(SKILL, "references", "scanner.md"), encoding="utf-8").read()
         for rid, info in RULE_INFO.items():
-            self.assertIn("`%s`" % rid, doc, rid)
+            self.assertTrue("`%s`" % rid in doc, "rule %s missing from references/scanner.md" % rid)
             self.assertTrue(os.path.exists(os.path.join(SKILL, info.ref)), (rid, info.ref))
             for text in (info.title, info.reason, info.fix):
                 self.assertNotIn("quantum-safe", text.lower())

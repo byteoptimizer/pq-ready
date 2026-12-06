@@ -63,18 +63,29 @@ def _unquote(s: str) -> str:
 def cipher_issues(cipher_string: str) -> (List[str], List[str]):
     """Return (legacy, static_rsa) tokens that the string enables."""
     legacy, static_rsa = [], []
-    for tok in re.split(r"[:,\s]+", _unquote(cipher_string)):
+    tokens = re.split(r"[:,\s]+", _unquote(cipher_string))
+    excluded = {t[1:].upper() for t in tokens if t[:1] in ("!", "-")}
+    for tok in tokens:
         if not tok or tok[0] in "!-":
             continue
         tok = tok.lstrip("+")
-        if tok.startswith("@") or tok.upper() in ("HIGH", "MEDIUM", "LOW", "DEFAULT", "ALL", "COMPLEMENTOFALL",
-                                                    "COMPLEMENTOFDEFAULT", "SECURE128", "SECURE192", "PROFILE=SYSTEM"):
+        up = tok.upper()
+        if up in ("LOW", "EXP", "EXPORT"):
+            legacy.append(tok)  # asks for weak suites by name
+            continue
+        if up in ("ALL", "MEDIUM", "COMPLEMENTOFALL"):
+            # These keywords take in 3DES (and on some builds RC4 or SEED)
+            # unless the string excludes them.
+            if not excluded & {"3DES", "MEDIUM"}:
+                legacy.append(tok)
+            continue
+        if tok.startswith("@") or up in ("HIGH", "DEFAULT", "COMPLEMENTOFDEFAULT", "SECURE128", "SECURE192",
+                                          "PROFILE=SYSTEM"):
             continue
         parts = {p.upper() for p in re.split(r"[-_+]", tok) if p}
         if parts & LEGACY_PARTS or tok.upper() in ("ANULL",):
             legacy.append(tok)
             continue
-        up = tok.upper()
         if up.startswith("TLS_RSA_WITH_") or up == "KRSA" or (
                 re.match(r"^(AES|CAMELLIA|ARIA)\d*-", up) and not up.startswith(FS_PREFIXES)):
             # Full OpenSSL suite names without a key exchange prefix (AES128-GCM-SHA256)

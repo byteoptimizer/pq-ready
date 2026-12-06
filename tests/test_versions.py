@@ -1,6 +1,7 @@
 """Version awareness: the version alone often decides whether hybrid key
 exchange is on. Unknown versions must show up as "could not check"."""
 
+import os
 import unittest
 
 import _paths  # noqa: F401
@@ -78,6 +79,12 @@ class DockerTest(unittest.TestCase):
                   "ARG NODE=20.18.0\nFROM --platform=linux/amd64 node:${NODE}-bookworm-slim\n")
         self.assertEqual([f.rule_id for f in res.findings], ["node.version-old"])
 
+    def test_inline_default_in_from(self):
+        res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM node:${NODE_VERSION:-18}\n")
+        self.assertEqual([f.rule_id for f in res.findings], ["node.version-old"])
+        res = run(("dockerfile", "dockerfile"), "Dockerfile", "ARG NODE_VERSION=24.6.0\nFROM node:${NODE_VERSION:-18}\n")
+        self.assertEqual(res.findings, [])
+
     def test_scratch_final_stage(self):
         res = run(("dockerfile", "dockerfile"), "Dockerfile", "FROM golang:1.25 AS b\nFROM scratch\n")
         self.assertEqual(res.findings, [])
@@ -126,6 +133,21 @@ class LockfileTest(unittest.TestCase):
             got = [f.rule_id for f in res.findings]
             self.assertEqual(got, [want] if want else [], pkgs)
 
+    def test_cargo_manifest_runtime_use(self):
+        use = versions.cargo_manifest_uses_rustls
+        self.assertTrue(use('[dependencies]\nrustls = "0.23"\n'))
+        self.assertTrue(use('[dependencies]\nreqwest = { version = "0.12", features = ["rustls-tls"] }\n'))
+        self.assertTrue(use("[target.'cfg(unix)'.dependencies]\ntokio-rustls = \"0.26\"\n"))
+        self.assertTrue(use('[dependencies.sqlx]\nversion = "0.8"\nfeatures = ["runtime-tokio-rustls"]\n'))
+        self.assertFalse(use('[dependencies]\nreqwest = "0.12" # rustls is not used\n[dev-dependencies]\nrustls = "0.23"\n'))
+        self.assertFalse(use('[build-dependencies]\nrustls = "0.23"\n'))
+
+    def test_lockfile_without_runtime_rustls_is_could_not_check(self):
+        rep = engine.scan(os.path.join(_paths.FIXTURES, "versions", "rust_devonly"))
+        self.assertEqual(rep.findings, [])
+        self.assertEqual(len(rep.unchecked), 1)
+        self.assertIn("cargo tree -i rustls", rep.unchecked[0].why)
+
     def test_two_versions_of_a_crate_keep_their_own_lines(self):
         res = run(("cargolock", ""), "Cargo.lock", self.lock(("ring", "0.16.20"), ("ring", "0.17.14")))
         self.assertEqual(sorted(f.line for f in res.facts if f.name == "ring"), [5, 9])
@@ -146,6 +168,12 @@ class SettingsTest(unittest.TestCase):
         res = run(("settings", "hash"), "envoy.yaml",
                   "tls_params:\n  ecdh_curves: [X25519, P-256]\nother:\n  ecdh_curves:\n    - X25519MLKEM768\n    - X25519\n")
         self.assertEqual([(f.rule_id, f.line) for f in res.findings], [("cfg.envoy-curves", 2)])
+
+    def test_compose_images(self):
+        rep = engine.scan(os.path.join(_paths.FIXTURES, "versions", "compose"))
+        self.assertEqual(sorted((f.rule_id, f.line) for f in rep.findings),
+                         [("docker.openssl-old", 3), ("node.version-old", 9)])
+        self.assertEqual([(u.line, u.what) for u in rep.unchecked], [(11, "redis:7")])
 
     def test_elb_pq_policy_is_fine(self):
         res = run(("settings", "hash"), "lb.yaml", "SslPolicy: ELBSecurityPolicy-TLS13-1-3-PQ-2025-09\n")

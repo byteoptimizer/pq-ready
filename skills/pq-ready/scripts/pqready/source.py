@@ -145,10 +145,6 @@ def _opener_regex(spec: Spec) -> Optional["re.Pattern[str]"]:
 _OPENER_CACHE: Dict[str, Optional["re.Pattern[str]"]] = {}
 
 
-def _line_of(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
-
-
 def strip(text: str, lang: str) -> Stripped:
     spec = SPECS.get(lang, SPECS["none"])
     if lang not in _OPENER_CACHE:
@@ -159,8 +155,10 @@ def strip(text: str, lang: str) -> Stripped:
     pos = 0
     n = len(text)
 
+    line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
+
     def add_comment(start: int, body: str) -> None:
-        comments.setdefault(_line_of(text, start), []).append(body)
+        comments.setdefault(bisect.bisect_right(line_starts, start), []).append(body)
 
     if spec.ruby_block_comments:
         # =begin/=end blocks are rare; blank them up front.

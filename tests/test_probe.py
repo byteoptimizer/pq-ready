@@ -153,26 +153,40 @@ class ServerHelloTest(unittest.TestCase):
 
 
 class JudgeTest(unittest.TestCase):
-    def mk(self, name, status, group=None, alert=None):
-        r = probe.TlsResult(name, name, status=status, alert=alert)
+    def mk(self, name, status, group=None, alert=None, error=None):
+        r = probe.TlsResult(name, name, status=status, alert=alert, error=error)
         if group:
             r.group_id = group
             r.group = probe.GROUP_NAMES[group]
         return r
 
     def test_supported_not_chosen(self):
-        v, notes = probe.judge([self.mk("browser", "selected", 0x001D), self.mk("hybrid-only", "selected", 0x11EC),
-                                self.mk("classical", "selected", 0x001D)])
-        self.assertTrue(v.startswith("hybrid supported but not chosen"))
+        code, v, _ = probe.judge([self.mk("browser", "selected", 0x001D), self.mk("hybrid-only", "selected", 0x11EC),
+                                  self.mk("classical", "selected", 0x001D)])
+        self.assertEqual(code, "not-chosen")
+        self.assertIn("x25519", v)
+
+    def test_browser_error_does_not_claim_a_choice(self):
+        code, v, _ = probe.judge([self.mk("browser", "error", error="timeout"), self.mk("hybrid-only", "selected", 0x11EC),
+                                  self.mk("classical", "selected", 0x001D)])
+        self.assertEqual(code, "unknown")
+        self.assertNotIn("None", v)
+        self.assertIn("timeout", v)
+
+    def test_hybrid_refused_classical_served_is_no_hybrid(self):
+        code, v, _ = probe.judge([self.mk("browser", "alert", alert="handshake_failure"),
+                                  self.mk("hybrid-only", "alert", alert="handshake_failure"),
+                                  self.mk("classical", "selected", 0x001D)])
+        self.assertEqual(code, "none")
 
     def test_classical_failure_is_reported(self):
-        v, notes = probe.judge([self.mk("browser", "selected", 0x11EC), self.mk("classical", "alert", alert="handshake_failure")])
-        self.assertTrue(v.startswith("hybrid in use"))
+        code, v, notes = probe.judge([self.mk("browser", "selected", 0x11EC), self.mk("classical", "alert", alert="handshake_failure")])
+        self.assertEqual(code, "in-use")
         self.assertTrue(any("FAILED" in n for n in notes))
 
     def test_all_errors_is_could_not_check(self):
-        r = probe.TlsResult("browser", "b", status="error", error="timeout")
-        self.assertEqual(probe.judge([r])[0], "could not check")
+        code, v, _ = probe.judge([self.mk("browser", "error", error="timeout")])
+        self.assertEqual((code, v), ("unknown", "could not check"))
 
 
 class FakeServerTest(unittest.TestCase):

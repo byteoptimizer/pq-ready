@@ -214,11 +214,12 @@ R("rs.rsa-sign", RS, r"\b(?:(?:pkcs1v15|pss)::)?(?:Blinded)?SigningKey::<\w+>::(
 R("rs.x25519", RS, r"\b(?:EphemeralSecret|StaticSecret|ReusableSecret)::(?:random|random_from_rng|new|from)\b",
   "high", "key-agreement", "X25519", "X25519 key agreement (x25519-dalek)", WHY_KA, FIX_KEM, RS_REF,
   requires=r"\bx25519_dalek\b")
-R("rs.ecdh", RS, r"\b(?:p256|p384|p521|k256)::ecdh::(?:EphemeralSecret|diffie_hellman)\b|\bring::agreement::(?:X25519|ECDH_P256|ECDH_P384)\b"
-  r"|\bagreement::(?:X25519|ECDH_P256|ECDH_P384)\b",
-  "high", "key-agreement", "ECDH", "ECDH or X25519 key agreement", WHY_KA, FIX_KEM, RS_REF,
-  requires=r"\bring::agreement\b|\b(?:p256|p384|p521|k256)::ecdh\b",
-  classify=lambda m: {"algorithm": "X25519" if "X25519" in m.group(0) else "ECDH"})
+R("rs.ecdh", RS, r"\b(?:p256|p384|p521|k256)::ecdh::(?:EphemeralSecret|SharedSecret|diffie_hellman)\b",
+  "high", "key-agreement", "ECDH", "ECDH key agreement (RustCrypto)", WHY_KA, FIX_KEM, RS_REF)
+R("rs.ring-agreement", RS, r"\b(?:ring::)?agreement::(X25519|ECDH_P256|ECDH_P384)\b",
+  "high", "key-agreement", "ECDH", "ECDH or X25519 key agreement (ring)", WHY_KA, FIX_KEM, RS_REF,
+  requires=r"\bring::agreement\b|\buse\s+ring::\{[^}]*\bagreement\b",
+  classify=lambda m: {"algorithm": "X25519" if m.group(1) == "X25519" else "ECDH"})
 R("rs.ring-sign", RS, r"\b(?:signature::)?(RSA_PKCS1_SHA256|RSA_PKCS1_SHA384|RSA_PKCS1_SHA512|RSA_PSS_SHA256|RSA_PSS_SHA384|RSA_PSS_SHA512"
   r"|ECDSA_P256_SHA256_ASN1_SIGNING|ECDSA_P256_SHA256_FIXED_SIGNING|ECDSA_P384_SHA384_ASN1_SIGNING|ECDSA_P384_SHA384_FIXED_SIGNING)\b"
   r"|\bEd25519KeyPair::(?:generate_pkcs8|from_pkcs8|from_seed_unchecked)\b",
@@ -231,10 +232,11 @@ R("rs.ecdsa", RS, r"\b(?:p256|p384|k256)::ecdsa::SigningKey\b", "medium", "signa
   "ECDSA signing key", WHY_SIG, FIX_SIG, RS_REF)
 R("rs.legacy-cipher", RS, r"\b(?:des::(?:Des|TdesEde3|TdesEde2)|rc4::Rc4|blowfish::Blowfish)\b", "low", "legacy-cipher", "3DES",
   "Legacy cipher", WHY_LEGACY, FIX_LEGACY, RS_REF)
-R("rs.rustls-ring", RS, r"\brustls::crypto::ring::default_provider\s*\(", "high", "tls-config", "TLS",
+R("rs.rustls-ring", RS, r"\bring::default_provider\s*\(", "high", "tls-config", "TLS",
   "rustls with the ring provider",
-  "The ring crypto provider for rustls has no ML-KEM, so this configuration cannot offer X25519MLKEM768.",
-  "Use the aws-lc-rs provider (the rustls default) on a current rustls 0.23.", RS_REF)
+  "The ring crypto provider for rustls has no ML-KEM, so this configuration cannot offer X25519MLKEM768. "
+  "Installed with CryptoProvider::install_default, it becomes the default for every rustls config in the process.",
+  "Use the aws-lc-rs provider (the rustls default) on a current rustls 0.23.", RS_REF, requires=r"\brustls\b")
 R("rs.rustls-tls12-only", RS, r"\.with_protocol_versions\s*\(\s*&\s*\[\s*&(?:rustls::)?version::TLS12\s*\]\s*\)",
   "high", "tls-config", "TLS", "rustls limited to TLS 1.2", WHY_TLS_MAX,
   "Include rustls::version::TLS13 or use the default protocol versions.", RS_REF)

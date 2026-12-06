@@ -273,9 +273,11 @@ def image_os(name: str, tag: str) -> Optional[Tuple[str, str]]:
 
 def _subst_args(s: str, args: Dict[str, str]) -> str:
     def rep(m: "re.Match[str]") -> str:
-        key = m.group(1) or m.group(2)
-        return args.get(key, m.group(0))
-    return re.sub(r"\$\{(\w+)(?::?-[^}]*)?\}|\$(\w+)", rep, s)
+        key = m.group(1) or m.group(3)
+        if key in args:
+            return args[key]
+        return m.group(2) if m.group(2) is not None else m.group(0)
+    return re.sub(r"\$\{(\w+)(?::?-([^}]*))?\}|\$(\w+)", rep, s)
 
 
 def check_dockerfile(path: str, text: str, res: FileResult) -> None:
@@ -344,9 +346,18 @@ def check_dockerfile(path: str, text: str, res: FileResult) -> None:
     while "parent" in stages[final] and final not in seen:
         seen.add(final)
         final = int(stages[final]["parent"])  # type: ignore[arg-type]
-    name, tag = _parse_image(str(stages[final]["ref"]))
     line = int(stages[-1]["line"])  # type: ignore[arg-type]
-    if "$" in tag or "$" in name or name == "scratch":
+    analyze_runtime_image(path, line, str(stages[final]["ref"]), res)
+
+
+def analyze_runtime_image(path: str, line: int, ref: str, res: FileResult) -> None:
+    """Check the image a container runs: its Node or JDK version, Caddy or
+    Envoy version, or the OpenSSL of its OS release."""
+    name, tag = _parse_image(ref)
+    if name == "scratch":
+        return
+    if "$" in tag or "$" in name:
+        res.unchecked.append(Unchecked(path, line, "image %s" % ref, "The image comes from a variable, so its version is unknown here."))
         return
     base = name.rsplit("/", 1)[-1]
     if name == "node" or base == "node":
@@ -425,7 +436,13 @@ def _check_env_text(path: str, line: int, s: str, res: FileResult) -> None:
 
 def check_settings(path: str, text: str, res: FileResult) -> None:
     """YAML, TOML, properties, shell and env-template files."""
+    compose_like = path.endswith((".yml", ".yaml")) and "/.github/" not in "/" + path  # CI service containers are not production
     for i, line in enumerate(text.split("\n"), 1):
+        if compose_like:
+            im = re.match(r"^[ \t]*-?[ \t]*image:[ \t]*[\"']?([^\s\"'#]+:[^\s\"'#]+|[a-z0-9][\w./-]*)[\"']?[ \t]*$", line)
+            if im and not im.group(1).startswith(("{", "[")):
+                res.facts.append(Fact("image", _parse_image(im.group(1))[0], _parse_image(im.group(1))[1], path, i, "n/a"))
+                analyze_runtime_image(path, i, im.group(1), res)
         if "GODEBUG" in line or "--tls-max-v1" in line or "jdk.tls." in line:
             _check_env_text(path, i, line, res)
         m = re.search(r"\b(ssl-protocols|ssl-ecdh-curve)\s*:\s*[\"']?([^\"'\n#]+)", line)
@@ -459,6 +476,35 @@ def check_settings(path: str, text: str, res: FileResult) -> None:
 
 
 # --------------------------------------------------------------- lockfiles and manifests
+RUNTIME_DEP_SECTION = re.compile(r"^(?:target\..+\.)?dependencies$")
+DEP_SECTION = re.compile(r"^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)(?:\.([\w-]+))?$")
+
+
+def cargo_manifest_uses_rustls(text: str) -> bool:
+    """True when a Cargo.toml names rustls for runtime use: rustls or a
+    *-rustls crate as a normal dependency, or a normal dependency with a
+    rustls feature (for example reqwest with rustls-tls). Dev and build
+    dependencies do not count."""
+    section, table_runtime = "", False
+    for raw in text.split("\n"):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        h = re.match(r"^\[([^\]]+)\]$", line)
+        if h:
+            m = DEP_SECTION.match(h.group(1).strip().replace("'", "").replace('"', ""))
+            section = m.group(1) if m else ""
+            table_runtime = bool(m and m.group(1) == "dependencies" and m.group(2))
+            if table_runtime and "rustls" in (m.group(2) or ""):
+                return True
+            continue
+        if section == "dependencies" and ("rustls" in line):
+            return True
+        if table_runtime and "rustls" in line:
+            return True
+    return False
+
+
 def check_cargo_lock(path: str, text: str, res: FileResult) -> None:
     pkgs: Dict[str, List[str]] = {}
     lines: Dict[Tuple[str, str], int] = {}

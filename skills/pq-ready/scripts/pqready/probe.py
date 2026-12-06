@@ -291,6 +291,7 @@ class TlsVerdict:
     starttls: Optional[str]
     results: List[TlsResult] = field(default_factory=list)
     verdict: str = "could not check"
+    code: str = "unknown"  # in-use, not-chosen, none, unknown
     notes: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, object]:
@@ -299,22 +300,36 @@ class TlsVerdict:
         return d
 
 
-def judge(results: List[TlsResult]) -> Tuple[str, List[str]]:
+VERDICT_IN_USE, VERDICT_NOT_CHOSEN, VERDICT_NONE, VERDICT_UNKNOWN = "in-use", "not-chosen", "none", "unknown"
+
+
+def judge(results: List[TlsResult]) -> Tuple[str, str, List[str]]:
+    """Return (code, verdict text, notes). Codes: in-use, not-chosen, none, unknown."""
     by = {r.probe: r for r in results}
     notes: List[str] = []
     b, h, c, p = by.get("browser"), by.get("hybrid-only"), by.get("classical"), by.get("preference")
-    if all(r.status == "error" for r in results):
-        return "could not check", ["No probe got an answer: " + (results[0].error or "unknown error") if results else "no probes"]
+    if not results or all(r.status == "error" for r in results):
+        err = results[0].error if results else "no probes"
+        return VERDICT_UNKNOWN, "could not check", ["No probe got an answer: %s" % (err or "unknown error")]
+    hybrid_ok = bool(h and h.status == "selected" and h.group_id in PQ_GROUPS)
+    browser_answered = bool(b and b.status in ("selected", "retry"))
+    classical_ok = bool(c and c.status in ("selected", "retry", "tls12"))
     if b and b.status == "tls12":
-        verdict = "no hybrid: the server negotiated TLS 1.2, and hybrid key exchange needs TLS 1.3"
+        code, verdict = VERDICT_NONE, "no hybrid: the server negotiated TLS 1.2, and hybrid key exchange needs TLS 1.3"
     elif b and b.status == "selected" and b.group_id in PQ_GROUPS:
-        verdict = "hybrid in use: a browser-like client gets %s" % b.group
-    elif h and h.status == "selected" and h.group_id in PQ_GROUPS:
-        verdict = "hybrid supported but not chosen: a browser-like client gets %s" % (b.group if b else "?")
-    elif b and b.status in ("selected", "retry"):
-        verdict = "no hybrid: the server picks %s and refuses a hybrid-only client" % (b.group or "a classical group")
+        code, verdict = VERDICT_IN_USE, "hybrid in use: a browser-like client gets %s" % b.group
+    elif hybrid_ok and browser_answered:
+        code, verdict = VERDICT_NOT_CHOSEN, "hybrid supported but not chosen: a browser-like client gets %s" % b.group
+    elif hybrid_ok:
+        code, verdict = VERDICT_UNKNOWN, ("hybrid supported, but the browser-like probe got no usable answer (%s), "
+                                          "so what real browsers get is unknown" % (b.alert or b.error if b else "not run"))
+    elif browser_answered:
+        code, verdict = VERDICT_NONE, "no hybrid: the server picks %s and refuses a hybrid-only client" % (b.group or "a classical group")
+    elif classical_ok and h and h.status == "alert":
+        code, verdict = VERDICT_NONE, ("no hybrid: the server refuses ClientHellos that offer the hybrid but serves classical "
+                                       "clients (a large ClientHello problem in a middlebox can look the same)")
     else:
-        verdict = "could not check"
+        code, verdict = VERDICT_UNKNOWN, "could not check"
     if h:
         if h.status == "selected":
             notes.append("Hybrid-only client: accepted (%s)." % h.group)
@@ -323,7 +338,7 @@ def judge(results: List[TlsResult]) -> Tuple[str, List[str]]:
         elif h.status == "error":
             notes.append("Hybrid-only client: no answer (%s)." % h.error)
     if c:
-        if c.status in ("selected", "retry", "tls12"):
+        if classical_ok:
             notes.append("Classical client: still connects (%s%s)." % (
                 "after HelloRetryRequest for " if c.status == "retry" else "", c.group or c.version))
         else:
@@ -333,7 +348,7 @@ def judge(results: List[TlsResult]) -> Tuple[str, List[str]]:
             notes.append("Preference: the server asks for the hybrid with a HelloRetryRequest even when the client sent only X25519.")
         elif p.status == "selected":
             notes.append("Preference: the server accepts X25519 without asking for the hybrid when the client sends only an X25519 share.")
-    return verdict, notes
+    return code, verdict, notes
 
 
 def check_tls(host: str, port: int, sni: Optional[str] = None, timeout: float = 8.0, all_ips: bool = False,
@@ -349,7 +364,7 @@ def check_tls(host: str, port: int, sni: Optional[str] = None, timeout: float = 
     for fam, addr in targets:
         v = TlsVerdict(host, port, starttls_proto)
         v.results = [run_probe(addr, fam, sni, pr, timeout, starttls_proto) for pr in PROBES]
-        v.verdict, v.notes = judge(v.results)
+        v.code, v.verdict, v.notes = judge(v.results)
         out.append(v)
     return out
 

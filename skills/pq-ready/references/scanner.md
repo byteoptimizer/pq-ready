@@ -53,8 +53,13 @@ reference file with details.
   X25519MLKEM768 on a later line is not flagged.
 - A key generation finding is dropped when the same file shows how that key
   family is used, so one RSA-OAEP flow gives one finding, not two.
-- In Rust, `use` lines are skipped (the use site is reported) and code after
-  `#[cfg(test)]` counts as test code.
+- In Rust, a match on a `use` line is reported only when the file has no
+  matching use site for that rule, and code inside `#[cfg(test)] mod ... { }`
+  counts as test code.
+- A rustls version or crypto provider read from Cargo.lock only becomes a
+  finding when a Cargo.toml in the same workspace uses rustls as a normal
+  dependency (directly or through a rustls feature). Lockfiles also list
+  optional and test-only crates, so otherwise it is a "could not check" item.
 - Versions that cannot be decided (floating Docker tags, version ranges,
   releases outside the verified tables) go to "could not check" instead of
   becoming findings or disappearing.
@@ -108,7 +113,9 @@ Example GitHub Actions step (no third-party actions needed to run it):
 Reads: Python, Go, Rust, JavaScript and TypeScript (also `.svelte`, `.vue`),
 Java, Kotlin, C#, PHP, Ruby; nginx, Apache, Caddy, HAProxy, OpenSSH, Postfix
 and Dovecot configs (including `.template`, `.j2` and similar); Dockerfiles;
-go.mod, package.json, `.nvmrc`, `.node-version`, `.tool-versions`, Cargo.lock,
+go.mod, package.json, `.nvmrc`, `.node-version`, `.tool-versions`, Cargo.lock
+and Cargo.toml, container images named in Compose and Kubernetes YAML (not in
+`.github/`),
 Python requirements and lock files, Gemfile.lock, composer files, pom.xml,
 Gradle files, .NET project files; YAML, TOML, properties, shell and Terraform
 files for a few settings (GODEBUG, JDK TLS properties, Traefik, Envoy,
@@ -228,10 +235,11 @@ Run `pq_scan.py --list-rules` for the current list.
 | `rb.rsa-encrypt` | high | key-transport | RSA encryption (OpenSSL::PKey) |
 | `rb.rsa-key` | medium | key-generation | RSA key (OpenSSL::PKey) |
 | `rb.tls-max12` | high | tls-config | TLS capped below 1.3 |
-| `rs.ecdh` | high | key-agreement | ECDH or X25519 key agreement |
+| `rs.ecdh` | high | key-agreement | ECDH key agreement (RustCrypto) |
 | `rs.ecdsa` | medium | signature | ECDSA signing key |
 | `rs.ed25519-dalek` | medium | signature | Ed25519 signing key (ed25519-dalek) |
 | `rs.legacy-cipher` | low | legacy-cipher | Legacy cipher |
+| `rs.ring-agreement` | high | key-agreement | ECDH or X25519 key agreement (ring) |
 | `rs.ring-sign` | medium | signature | Classical signature (ring) |
 | `rs.rsa-encrypt` | high | key-transport | RSA encryption (rsa crate) |
 | `rs.rsa-keygen` | medium | key-generation | RSA key pair generated (rsa crate) |

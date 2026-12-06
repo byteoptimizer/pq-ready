@@ -70,6 +70,14 @@ class StripTest(unittest.TestCase):
         self.assertNotIn("comment", st.text)
         self.assertIn("HIGH:!aNULL", st.text)
 
+    def test_many_comments_are_fast(self):
+        import time
+        text = "# c\n" * 150000
+        t0 = time.time()
+        st = source.strip(text, "python")
+        self.assertEqual(len(st.comments), 150000)
+        self.assertLess(time.time() - t0, 5.0)
+
     def test_in_string(self):
         st = source.strip('a = "xyz" + b\n', "python")
         self.assertFalse(st.in_string(4))  # the opening quote

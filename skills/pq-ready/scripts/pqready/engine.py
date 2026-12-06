@@ -107,6 +107,8 @@ def classify(rel: str) -> Optional[Tuple[str, str]]:
         return ("packagejson", "")
     if low == "cargo.lock":
         return ("cargolock", "")
+    if low == "cargo.toml":
+        return ("cargotoml", "")
     if (low.startswith("requirements") and ext in (".txt", ".in")) or low in ("pyproject.toml", "poetry.lock", "pipfile.lock", "uv.lock", "pipfile", "setup.cfg"):
         return ("pydeps", "")
     if low == "gemfile.lock":
@@ -150,6 +152,11 @@ def walk(root: str, opts: Options, report: Report) -> Iterable[Tuple[str, str, T
     root = os.path.abspath(root)
     if os.path.isfile(root):
         rel = os.path.basename(root)
+        if os.path.islink(root) or any(fnmatch.fnmatch(rel, g) for g in opts.excludes):
+            return
+        if _is_secret(rel):
+            report.not_opened.append(rel)
+            return
         kind = classify(rel)
         if kind:
             yield root, rel, kind
@@ -231,7 +238,28 @@ class _Lines:
 
 _GO_PATTERN_CACHE: Dict[Tuple[str, str], "re.Pattern[str]"] = {}
 RUST_USE = re.compile(r"[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s")
-RUST_TEST_MOD = re.compile(r"(?m)^[ \t]*#\[cfg\(test\)\]")
+RUST_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+
+
+def rust_test_ranges(code: str) -> List[Tuple[int, int]]:
+    """Line ranges of `#[cfg(test)] mod name { ... }` blocks (comments already removed)."""
+    ranges = []
+    for m in RUST_TEST_MOD.finditer(code):
+        depth, i = 1, m.end()
+        while i < len(code) and depth:
+            c = code[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+            elif c == '"':  # skip string literals so braces inside them do not count
+                j = i + 1
+                while j < len(code) and code[j] != '"':
+                    j += 2 if code[j] == "\\" else 1
+                i = j
+            i += 1
+        ranges.append((code.count("\n", 0, m.start()) + 1, code.count("\n", 0, i) + 1))
+    return ranges
 
 
 def run_code_rules(rel: str, text: str, lang: str, stripped: Optional[source.Stripped] = None) -> List[Finding]:
@@ -250,11 +278,18 @@ def run_code_rules(rel: str, text: str, lang: str, stripped: Optional[source.Str
             if key not in _GO_PATTERN_CACHE:
                 _GO_PATTERN_CACHE[key] = re.compile(rule.pattern.pattern.replace("{pkg}", re.escape(alias)), rule.pattern.flags)
             pattern = _GO_PATTERN_CACHE[key]
+        matches = []
+        use_matches = []
         for m in pattern.finditer(text):
             if stripped is not None and not rule.in_strings and stripped.in_string(m.start()):
                 continue  # text inside a string literal, not a call
             if lang == "rust" and RUST_USE.match(text, lines.starts[lines.line(m.start()) - 1]):
-                continue  # an import names the type; the use site is reported instead
+                use_matches.append(m)  # an import line; reported only if no use site matches
+                continue
+            matches.append(m)
+        if not matches and use_matches:
+            matches = use_matches[:1]
+        for m in matches:
             over: Dict[str, str] = {}
             if rule.classify:
                 res = rule.classify(m)
@@ -313,21 +348,30 @@ def scan_file(rel: str, text: str, kind: Tuple[str, str], go_main_dirs: Set[str]
     elif k == "nodever":
         versions.check_node_version_file(rel, text, res)
     elif k == "toolversions":
-        versions.check_tool_versions(rel, source.strip(text, "hash").text, res)
+        st = source.strip(text, "hash")
+        stripped_text, comments = st.text, st.comments
+        versions.check_tool_versions(rel, st.text, res)
     elif k == "packagejson":
         versions.check_package_json(rel, text, res)
     elif k == "cargolock":
         versions.check_cargo_lock(rel, text, res)
     elif k == "pydeps":
-        versions.check_python_deps(rel, source.strip(text, "hash").text if rel.endswith((".txt", ".in")) else text, res)
+        if rel.endswith((".txt", ".in")):
+            st = source.strip(text, "hash")
+            stripped_text, comments = st.text, st.comments
+        versions.check_python_deps(rel, stripped_text, res)
     elif k == "gemlock":
         versions.check_gemfile_lock(rel, text, res)
     elif k == "composer":
         versions.check_composer(rel, text, res)
     elif k == "jvmbuild":
-        versions.check_jvm_build(rel, source.strip(text, "xml").text if rel.endswith(".xml") else text, res)
+        st = source.strip(text, "xml" if rel.endswith(".xml") else "java")
+        stripped_text, comments = st.text, st.comments
+        versions.check_jvm_build(rel, st.text, res)
     elif k == "dotnetproj":
-        versions.check_dotnet_project(rel, source.strip(text, "xml").text, res)
+        st = source.strip(text, "xml")
+        stripped_text, comments = st.text, st.comments
+        versions.check_dotnet_project(rel, st.text, res)
 
     raw_lines = text.split("\n")
     code_lines = stripped_text.split("\n")
@@ -391,13 +435,9 @@ def _postprocess(rel: str, res: FileResult, raw_lines: List[str], code_lines: Li
 
     sup = _suppressions(comments, code_lines, rel, res) if comments else {}
     test = is_test_path(rel)
-    test_from = 0  # Rust: everything after #[cfg(test)] is test code by convention
-    if rel.endswith(".rs") and not test:
-        m = RUST_TEST_MOD.search("\n".join(code_lines))
-        if m:
-            test_from = "\n".join(code_lines).count("\n", 0, m.start()) + 1
+    test_ranges = rust_test_ranges("\n".join(code_lines)) if rel.endswith(".rs") and not test else []
     for f in res.findings:
-        test = is_test_path(rel) or bool(test_from and f.line >= test_from)
+        test = is_test_path(rel) or any(a <= f.line <= b for a, b in test_ranges)
         if 0 < f.line <= len(raw_lines):
             f.snippet = snippet(raw_lines[f.line - 1])
         for ids, reason in sup.get(f.line, []):
@@ -448,21 +488,31 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
     report = Report(root=root)
     go_main_dirs: Set[str] = set()
     gomods: List[Tuple[str, Finding]] = []
+    cargo_manifests: Dict[str, bool] = {}  # Cargo.toml path -> names rustls for runtime use
+    cargo_results: List[Tuple[str, FileResult]] = []
     for full, rel, kind in walk(root, opts, report):
         text = _read(full, rel, kind[0], opts, report)
         if text is None:
             continue
         report.files_scanned += 1
+        if kind[0] == "cargotoml":
+            cargo_manifests[rel] = versions.cargo_manifest_uses_rustls(text)
+            continue
         res = scan_file(rel, text, kind, go_main_dirs)
         report.findings.extend(res.findings)
         report.facts.extend(res.facts)
         report.unchecked.extend(res.unchecked)
         if kind[0] == "gomod":
             gomods.extend((rel, f) for f in res.findings if f.rule_id == "go.version-old")
+        if kind[0] == "cargolock":
+            cargo_results.append((rel, res))
+    _resolve_cargo(report, cargo_manifests, cargo_results)
     # A go line only decides TLS defaults for programs (package main). For a
     # library module the importing program's go.mod decides.
     for rel, f in gomods:
         mod_dir = os.path.dirname(rel)
+        if f.context == "test":
+            continue  # already capped at low
         if not any(d == mod_dir or d.startswith(mod_dir + "/") or mod_dir == "" for d in go_main_dirs):
             f.tier = "medium"
             f.reason += (" No package main was found in this module, so this is a library: the go.mod of "
@@ -476,6 +526,29 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
         report.baseline_absent = len(baseline - current)
     report.findings.sort(key=lambda f: (TIER_RANK[f.tier], f.path, f.line, f.rule_id))
     return report
+
+
+def _resolve_cargo(report: Report, manifests: Dict[str, bool], results: List[Tuple[str, FileResult]]) -> None:
+    """A rustls entry in Cargo.lock only matters when the project uses rustls
+    at runtime. Lockfiles also list test-only and optional dependencies, so a
+    lockfile finding stays a finding only when a Cargo.toml in the same
+    workspace names rustls as a normal dependency; otherwise it becomes a
+    visible "could not check" item."""
+    for lock_rel, res in results:
+        lock_dir = os.path.dirname(lock_rel)
+        prefix = lock_dir + "/" if lock_dir else ""
+        members = [m for m in manifests if m.startswith(prefix)]
+        direct = any(manifests[m] for m in members)
+        for f in [x for x in res.findings if x.rule_id in ("rust.rustls-old", "rust.rustls-ring-only")]:
+            if direct:
+                continue
+            report.findings.remove(f)
+            why = ("no Cargo.toml in this workspace names rustls (or a rustls feature) as a normal dependency"
+                   if members else "no Cargo.toml was found next to this lockfile")
+            report.unchecked.append(Unchecked(
+                f.path, f.line, "%s (%s)" % (f.title, f.detail),
+                "Lockfiles also list optional and test-only dependencies, and %s. "
+                "Check whether your TLS goes through rustls: cargo tree -i rustls -e normal" % why))
 
 
 def failing(report: Report, fail_on: str) -> List[Finding]:

@@ -80,11 +80,14 @@ def main(argv=None) -> int:
             for r in v.results:
                 detail = r.group or r.alert or r.error or ""
                 print("    probe %-11s %-9s %-8s %s" % (r.probe, r.status, r.version or "", detail))
-        if len({v.verdict for v in verdicts}) > 1:
+        if len({v.code for v in verdicts}) > 1:
             print("Addresses disagree: some nodes behind this name are configured differently.")
-    if all(v.verdict == "could not check" for v in verdicts):
-        return 3
-    return 0 if all(v.verdict.startswith("hybrid in use") for v in verdicts) else 1
+    codes = {v.code for v in verdicts}
+    if codes == {"in-use"}:
+        return 0
+    if codes - {"in-use", "unknown"}:
+        return 1  # at least one address definitely lacks the hybrid
+    return 3
 
 
 if __name__ == "__main__":

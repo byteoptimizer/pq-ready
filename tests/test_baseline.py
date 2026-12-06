@@ -69,6 +69,19 @@ class BaselineTest(unittest.TestCase):
         r2 = engine.scan(self.dir, baseline=fps)
         self.assertEqual(r2.baseline_absent, 1)
 
+    def test_single_file_secret_is_not_opened(self):
+        self.write("secrets.yaml", "GODEBUG: tlsmlkem=0\n")
+        rep = engine.scan(os.path.join(self.dir, "secrets.yaml"))
+        self.assertEqual(rep.files_scanned, 0)
+        self.assertEqual(rep.not_opened, ["secrets.yaml"])
+        rep = engine.scan(os.path.join(self.dir, "app.py"), engine.Options(excludes=["app.py"]))
+        self.assertEqual(rep.files_scanned, 0)
+
+    def test_tool_versions_suppression(self):
+        rep = engine.scan(os.path.join(_paths.FIXTURES, "versions", "toolversions"))
+        [f] = rep.findings
+        self.assertEqual(f.suppressed, "pinned by the hosting vendor")
+
     def test_scanner_never_writes_into_tree(self):
         before = sorted(os.listdir(self.dir))
         self.cli(self.dir, "--format", "json")
