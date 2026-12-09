@@ -26,10 +26,11 @@ Security problems in the skill and its scripts, for example:
   or writing inside the scanned tree anything other than the `--output` or
   `--write-baseline` file you named.
 - A report made without `--snippets` showing a source line, or any report
-  showing a secret of a kind `scanner.md` says is always hidden (a password in
-  a URL, a value after `password=` or `token:`, a private key block, an AWS,
-  GitHub, GitLab, Slack or Stripe token). Other secrets in a `--snippets`
-  report are a normal bug: open a normal issue, without the secret.
+  showing a secret of a kind the "always hidden" list in `scanner.md` covers
+  (URL credentials, a value after `password=` or `token:` and similar, an
+  `Authorization` header value, a private key block). Other secrets that get
+  through, such as in a `--snippets` line, are a normal bug: open a normal
+  issue, without the secret.
 - `pq_probe.py` contacting a host other than the one it was given (or the
   addresses that name resolves to), or a port other than the one given or the
   documented default for the check (443 for TLS, 25, 143 or 110 for STARTTLS,

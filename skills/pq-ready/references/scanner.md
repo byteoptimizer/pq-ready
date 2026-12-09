@@ -91,8 +91,9 @@ pq_scan.py . --baseline pq-baseline.json --fail-on high --format sarif --output 
 
 Fingerprints use the rule, the file and the normalized line content (not the
 line number), so moving code around does not create "new" findings. The line
-content is taken after redaction, so a scanner update that hides more secrets
-can change some fingerprints: write the baseline again after updating. A JSON
+content is taken after snippet redaction (with or without `--snippets`), and
+only a short hash of it is stored, so a scanner update that hides more can
+change some fingerprints: write the baseline again after updating. A JSON
 report also works as a baseline. SARIF results carry `baselineState`.
 
 Example GitHub Actions step (no third-party actions needed to run it):
@@ -152,12 +153,21 @@ is outside the scanned tree.
 
 Reports carry no source lines by default: each finding has a file, a line, a
 rule and a fix, and the agent reads the code itself. Values the scanner read
-(versions, settings, policy and image names) and your suppression reasons do
-appear. In those, and in everything else a report prints, passwords in URLs
-and DSNs (`user:password@`), `Bearer` and `Basic` credentials, values after
-names such as `password`, `secret`, `token` or `api_key`, private key blocks
-and well-known token shapes (AWS access keys, GitHub, GitLab, Slack and
-Stripe tokens) are hidden.
+(finding details, versions and names in the inventory, "could not check"
+items) and the reasons in your suppression comments do appear. In those
+fields these are always hidden:
+
+- everything between `scheme://` and the last `@` of a URL (user, password or
+  a token used as the user name), and `user:password@` before `tcp(` or
+  `unix(`;
+- the rest of the value after a name such as `password`, `secret`, `token`,
+  `credential` or `api_key` followed by `=` or `:`;
+- the value of an `Authorization` header;
+- private key blocks.
+
+Some well-known token shapes (AWS access key IDs, GitHub, GitLab, Slack and
+Stripe tokens, `Bearer` and `Basic` credentials) are hidden too, best effort.
+Do not put secrets in suppression comments.
 
 With `--snippets`, text and JSON reports add the finding's line, with every
 quoted string hidden except short ones made only of algorithm, cipher suite

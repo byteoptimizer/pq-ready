@@ -131,7 +131,7 @@ class RedactionTest(unittest.TestCase):
                      'ctx.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256")',
                      'token = jwt.encode(payload, k, algorithm="RS256")',
                      "# basic usage of RSA keys",
-                     "https://example.com:8443/users/@alice",
+                     "https://example.com:8443/path",
                      'ssl_protocols = "TLSv1.2 TLSv1.3"',
                      'kex = "x25519-mlkem768"',
                      'Cipher(algorithms.AES(key), modes.CBC(iv))',
@@ -200,6 +200,24 @@ class RedactionTest(unittest.TestCase):
             self.assertNotIn("generate_private_key", text)
         # Values that are not secrets stay readable.
         self.assertIn("ELBSecurityPolicy-TLS13-1-2-Ext2-2021-06", rendered[0])
+
+    def test_always_hidden_shapes(self):
+        cases = [
+            ("password: correct horse battery staple", "horse battery"),
+            ("token=abc,def", "def"),
+            ("password=hunter2(x)", "hunter2"),
+            ("git+https://u:p@ss@host/x.tgz", "ss@"),
+            ("https://user:pa/ss@host/x", "pa/ss"),
+            ("redis://default:s3cr3t'x@host", "s3cr3t"),
+            ("https://0123456789abcdef0123456789abcdef01234567@github.com/o/r.git", "0123456789abcdef"),
+            ("Authorization: bearer abcdefghijklmnop", "abcdefghijklmnop"),
+            ("-----BEGIN PRIVATE KEY----- MIIEow", "MIIEow"),
+        ]
+        for text, secret in cases:
+            self.assertNotIn(secret, engine.redact_value(text), text)
+        for text in ["myorg/token:1.2.3", "basic configuration", "org/sk-learn-runtime:1",
+                     "ELBSecurityPolicy-TLS13-1-2-Ext2-2021-06", "openssl 3.5.1"]:
+            self.assertEqual(engine.redact_value(text), text)
 
     def test_suppression_reason_is_redacted(self):
         src = ('import jwt\n\n# pq-ready: ignore[*] password=hunter2xyz\n'
