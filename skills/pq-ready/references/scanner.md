@@ -90,7 +90,9 @@ pq_scan.py . --baseline pq-baseline.json --fail-on high --format sarif --output 
 ```
 
 Fingerprints use the rule, the file and the normalized line content (not the
-line number), so moving code around does not create "new" findings. A JSON
+line number), so moving code around does not create "new" findings. The line
+content is taken after redaction, so a scanner update that hides more secrets
+can change some fingerprints: write the baseline again after updating. A JSON
 report also works as a baseline. SARIF results carry `baselineState`.
 
 Example GitHub Actions step (no third-party actions needed to run it):
@@ -136,21 +138,24 @@ Never opens:
 - private keys, certificates and keystores (`.pem`, `.key`, `.crt`, `.p12`,
   `.jks` and similar), SSH keys (`id_rsa` and so on);
 - `credentials`, `.netrc`, `.pgpass`, `.htpasswd`;
-- config files named for secrets: `secrets.*`, `credentials.*` or `vault.*`
-  (also with a prefix or suffix, such as `.secrets.toml`,
-  `app-credentials.yml` or `secrets.prod.yaml`) when they end in `.yaml`,
-  `.yml`, `.toml`, `.json`, `.ini`, `.properties`, `.conf` or `.cfg`, and
-  `database.yml`.
+- config files named for secrets: `secrets.*` or `credentials.*` (also with a
+  prefix or suffix, such as `.secrets.toml`, `app-credentials.yml` or
+  `secrets.prod.yaml`) when they end in `.yaml`, `.yml`, `.toml`, `.json`,
+  `.ini`, `.properties`, `.conf` or `.cfg`, plus `database.yml` and
+  `vault.yml`. Templates such as `secrets.example.yaml` are read.
 
 They are listed under "not opened" so a person can check them. A file that is
-not a regular file (a FIFO, for example) is skipped, and a file swapped for a
-symlink during the scan is not followed where the system supports it.
+not a regular file (a FIFO or a device, for example) is skipped. A file or
+directory swapped for a symlink during the scan is not followed: the file is
+opened with `O_NOFOLLOW` where the system has it, and skipped if its real path
+is outside the scanned tree.
 
 Snippets in every output format hide private key blocks, values assigned to
-names such as `password`, `secret`, `token`, `api_key` or `*_key`, the key
-argument of `jwt.encode`, `jwt.sign` and similar calls, passwords in URLs
-(`user:password@`), `Bearer` and `Basic` credentials, and any run of 40 or more
-key-like characters.
+names such as `password`, `secret`, `token` or `api_key`, quoted values of
+`key` and secret-like `*_key` names (`signing_key`, `hmac_key` and so on), the
+key argument of `jwt.encode`, `jwt.sign` and similar calls when it is a
+literal, passwords in URLs (`user:password@`), `Bearer` and `Basic`
+credentials, and any run of 40 or more key-like characters.
 
 ## Rules
 

@@ -41,10 +41,11 @@ SECRET_EXT = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".der", ".crt
               ".asc", ".gpg", ".kdbx", ".p7b", ".p7c", ".bks"}
 SECRET_NAMES = {"credentials", ".netrc", ".pgpass", "secrets.json", "secrets.yaml", "secrets.yml", ".htpasswd"}
 SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "ssh_host_")
-# Config files named for secrets, such as secrets.toml, .secrets.prod.yaml,
-# app-credentials.yml or vault.yml. Templates (.example and so on) do not match.
-SECRET_CONFIG_RE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|vault)(?:[._-][\w.-]*)?\.(?:ya?ml|toml|json|ini|properties|conf|cfg)$")
-SECRET_CONFIG_NAMES = {"database.yml", "database.yaml"}
+# Config files named for secrets, such as secrets.toml, .secrets.prod.yaml or
+# app-credentials.yml. Templates (secrets.example.yaml and so on) are read.
+SECRET_CONFIG_RE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?)(?:[._-][\w.-]*)?\.(?:ya?ml|toml|json|ini|properties|conf|cfg)$")
+SECRET_TEMPLATE_RE = re.compile(r"[._-](?:example|sample|template|dist|tmpl|tpl)[._-]")
+SECRET_CONFIG_NAMES = {"database.yml", "database.yaml", "vault.yml", "vault.yaml"}
 ENV_SAFE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 MAX_BYTES = 2 * 1024 * 1024
 MAX_LOCK_BYTES = 30 * 1024 * 1024
@@ -84,7 +85,7 @@ def _is_secret(name: str) -> bool:
         return True
     if low in SECRET_NAMES or low in SECRET_CONFIG_NAMES or low.startswith(SECRET_PREFIXES):
         return True
-    if SECRET_CONFIG_RE.search(low):
+    if SECRET_CONFIG_RE.search(low) and not SECRET_TEMPLATE_RE.search(low):
         return True
     return os.path.splitext(low)[1] in SECRET_EXT
 
@@ -187,7 +188,14 @@ def walk(root: str, opts: Options, report: Report) -> Iterable[Tuple[str, str, T
         for fn in sorted(filenames):
             rel = rel_dir + fn
             full = os.path.join(dirpath, fn)
-            if os.path.islink(full):
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                report.skipped.setdefault("not a regular file", []).append(rel)
                 continue
             if any(fnmatch.fnmatch(rel, g) for g in opts.excludes):
                 continue
@@ -211,6 +219,13 @@ def _read(full: str, rel: str, kind: str, opts: Options, report: Report) -> Opti
         report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
         return None
     with os.fdopen(fd, "rb") as fh:
+        # O_NOFOLLOW covers only the last path part. If a directory on the way
+        # was swapped for a symlink, the real path leaves the scan root.
+        base = os.path.realpath(report.root)
+        real = os.path.realpath(full)
+        if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
+            report.skipped.setdefault("moved outside the scanned tree", []).append(rel)
+            return None
         try:
             st = os.fstat(fh.fileno())
             if not stat.S_ISREG(st.st_mode):
@@ -428,25 +443,78 @@ def scan_file(rel: str, text: str, kind: Tuple[str, str], go_main_dirs: Set[str]
 
 
 # --------------------------------------------------------------- post-processing
+# A quoted literal: optional b/r/u/f prefix, triple or single quotes, escapes,
+# and a value left open at the end of the line.
+_Q = (r"[bBrRuUfF]{0,2}(?:\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)"
+      r"|\"(?:\\.|[^\"\\])*(?:\"|$)|'(?:\\.|[^'\\])*(?:'|$)|`(?:\\.|[^`\\])*(?:`|$))")
+_OP = r"[\"']?\s*(?:=>|[!:=]?==?|:)\s*"
+_BARE = r"(?![\w.$]+\s*\()[^\s\"'`,;)]+"
 REDACT = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "<private key material redacted>"),
-    # user:password@ in URLs and DSNs
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@"), r"\1<redacted>@"),
-    # Authorization headers
-    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}"), r"\1 <redacted>"),
-    # the key argument of jwt.encode/decode/sign/verify when it is a literal
-    (re.compile(r"(?i)(\bjwt\.(?:encode|decode|sign|verify)\s*\([^,()]*,\s*)([\"'`])[^\"'`\n]*\2"), r"\1\2<redacted>\2"),
-    # password = "...", api_key: '...', and similar, quoted (spaces allowed) or
+    # user:password@ in URLs and DSNs (the password may hold / or @)
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@\"'`]*:)[^\s\"'`]*?@(?=[^\s@/\"'`]*(?:[/\s?#\"'`]|$))"),
+     r"\1<redacted>@"),
+    # Authorization headers: a token of 8 or more characters with a digit or symbol
+    (re.compile(r"(?i)\b(bearer|basic)\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}"), r"\1 <redacted>"),
+    # password = "...", api_key: '...', token => "...", and similar, quoted or
     # bare; a bare function call (token = jwt.encode(...)) is left readable
-    (re.compile(r"(?i)((?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*[\"']?\s*(?:[:=]=?|=>)\s*)(?:([\"'`])[^\"'`\n]*\2|(?![\w.$]+\s*\()[^\s\"'`,;)]+)"), r"\1<redacted>"),
-    # key = "..." when the value is a quoted literal (key_size=2048 stays readable)
-    (re.compile(r"(?i)(\b(?:\w+_)?key[\"']?\s*(?:[:=]=?|=>)\s*)([\"'`])[^\"'`\n]+\2"), r"\1<redacted>"),
+    (re.compile(r"(?i)((?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
+                + _OP + ")(?:" + _Q + "|" + _BARE + ")"), r"\1<redacted>"),
+    # key = "..." and secret-like *_key = "..." when the value is quoted
+    # (key_size=2048 and primary_key = "id" stay readable)
+    (re.compile(r"(?i)((?:\b|_)(?:(?:signing|secret|private|hmac|api|access|encryption|master|client|jwt|aes|session)"
+                r"[_-]?key|(?<![\w-])key)" + _OP + ")" + _Q), r"\1<redacted>"),
     (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
 ]
+_JWT_CALL = re.compile(r"(?i)\bjwt\.(?:encode|decode|sign|verify)\s*\(")
+_QUOTED = re.compile(_Q)
+
+
+def _literal_at(s: str, i: int) -> int:
+    """End of the quoted literal starting at s[i], or -1 if none starts there."""
+    if s[i] not in "\"'`bBrRuUfF" or (i and (s[i - 1].isalnum() or s[i - 1] == "_")):
+        return -1
+    m = _QUOTED.match(s, i)
+    return m.end() if m and m.group(0).lstrip("bBrRuUfF")[:1] in "\"'`" else -1
+
+
+def _redact_jwt_key(s: str) -> str:
+    """Hide the second argument of jwt.encode/decode/sign/verify when it is a literal."""
+    out, pos = [], 0
+    for m in _JWT_CALL.finditer(s):
+        if m.start() < pos:
+            continue
+        i, depth = m.end(), 0
+        while i < len(s):  # skip the first argument, honouring brackets and quotes
+            end = _literal_at(s, i)
+            if end > 0:
+                i = end
+                continue
+            c = s[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c == "," and depth == 0:
+                break
+            i += 1
+        if i >= len(s) or s[i] != ",":
+            continue
+        j = i + 1
+        while j < len(s) and s[j] == " ":
+            j += 1
+        end = _literal_at(s, j) if j < len(s) else -1
+        if end > 0:
+            out.append(s[pos:j] + '"<redacted>"')
+            pos = end
+    out.append(s[pos:])
+    return "".join(out)
 
 
 def snippet(line: str) -> str:
-    s = line.strip()
+    s = _redact_jwt_key(line.strip())
     for rx, rep in REDACT:
         s = rx.sub(rep, s)
     return s if len(s) <= 160 else s[:157] + "..."

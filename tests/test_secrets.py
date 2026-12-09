@@ -26,7 +26,7 @@ class SecretFilesTest(unittest.TestCase):
 
     def test_secret_config_files_are_not_opened(self):
         names = ["secrets.toml", ".secrets.toml", "credentials.yml", "credentials.yaml",
-                 "vault.yml", "database.yml", "secrets.prod.yaml", "app-credentials.yaml",
+                 "vault.yml", "vault.yaml", "database.yml", "secrets.prod.yaml", "app-credentials.yaml",
                  "secret.properties"]
         for n in names:
             self.write(n, SETTING)
@@ -36,7 +36,9 @@ class SecretFilesTest(unittest.TestCase):
         self.assertEqual(rep.findings, [])
 
     def test_templates_and_ordinary_names_are_read(self):
-        for n in ["secrets.yaml.example", "config.yaml", "secret_rotation.py", "keys.yaml"]:
+        for n in ["secrets.yaml.example", "secrets.example.yaml", "credentials.sample.json",
+                  "secrets.template.yml", "secrets.dist.toml", "config.yaml", "secret_rotation.py",
+                  "keys.yaml", "vault-values.yaml", "vault.conf"]:
             self.assertFalse(engine._is_secret(n), n)
         self.write("secrets.yaml.example", SETTING)
         rep = engine.scan(self.dir)
@@ -53,6 +55,20 @@ class SecretFilesTest(unittest.TestCase):
         rep = engine.Report(root=self.dir)
         self.assertIsNone(engine._read(link, "swapped.yaml", "settings", engine.Options(), rep))
         self.assertIn("could not read", rep.skipped)
+
+    def test_read_refuses_a_file_outside_the_tree(self):
+        # A directory on the way swapped for a symlink after walk() looked at it.
+        outside = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(outside, "app.yaml"), "w") as fh:
+                fh.write(SETTING)
+            os.symlink(outside, os.path.join(self.dir, "sub"))
+            rep = engine.Report(root=self.dir)
+            full = os.path.join(self.dir, "sub", "app.yaml")
+            self.assertIsNone(engine._read(full, "sub/app.yaml", "settings", engine.Options(), rep))
+            self.assertIn("moved outside the scanned tree", rep.skipped)
+        finally:
+            shutil.rmtree(outside)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs mkfifo")
     def test_fifo_does_not_hang(self):
@@ -74,6 +90,15 @@ class RedactionTest(unittest.TestCase):
         ('h["Authorization"] = "Bearer abc.def.ghi"', "abc.def.ghi"),
         ("-----BEGIN RSA PRIVATE KEY----- MIIEow", "MIIEow"),
         ("x = '" + "A" * 48 + "'", "A" * 48),
+        ('passwd => "abcdef"', "abcdef"),
+        ('secret = "line one', "line one"),
+        ('password = b"abcdef"', "abcdef"),
+        ('password = "has \\"quote\\" inside"', "inside"),
+        ("password != 'hunter2'", "hunter2"),
+        ('jwt.encode({"a": 1, "b": 2}, "TopSecretValue")', "TopSecretValue"),
+        ("redis://:s3cret@host:6379/0", "s3cret"),
+        ("amqp://guest:pa@ss@rabbit/", "pa@ss"),
+        ("https://user:pa/ss@host", "pa/ss"),
     ]
 
     def test_values_are_redacted(self):
@@ -85,7 +110,11 @@ class RedactionTest(unittest.TestCase):
     def test_crypto_context_stays_readable(self):
         for line in ["rsa.generate_private_key(public_exponent=65537, key_size=2048)",
                      'ctx.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256")',
-                     'token = jwt.encode(payload, k, algorithm="RS256")']:
+                     'token = jwt.encode(payload, k, algorithm="RS256")',
+                     'primary_key = "id"',
+                     "# basic usage of RSA keys",
+                     "https://example.com:8443/path",
+                     'sql = "select password from t"']:
             self.assertEqual(engine.snippet(line), line)
 
     def test_reports_do_not_contain_the_secret(self):
@@ -99,6 +128,9 @@ class RedactionTest(unittest.TestCase):
                         output.to_sarif(rep), output.to_cbom(rep, "app")]
             for text in rendered:
                 self.assertNotIn("TopSecretValue", text)
+            # The snippet keeps the algorithm, which is what the finding is about.
+            self.assertIn('algorithm="RS256"', rendered[0])
+            self.assertIn('algorithm=\\"RS256\\"', rendered[1])
         finally:
             shutil.rmtree(d)
 
