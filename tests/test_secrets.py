@@ -63,7 +63,10 @@ class SecretFilesTest(unittest.TestCase):
         try:
             with open(os.path.join(outside, "app.yaml"), "w") as fh:
                 fh.write(SETTING)
-            os.symlink(outside, os.path.join(self.dir, "sub"))
+            try:
+                os.symlink(outside, os.path.join(self.dir, "sub"))
+            except (OSError, NotImplementedError):
+                self.skipTest("cannot create symlinks here (Windows without the privilege)")
             rep = engine.Report(root=self.dir)
             full = os.path.join(self.dir, "sub", "app.yaml")
             self.assertIsNone(engine._read(full, "sub/app.yaml", "settings", engine.Options(), rep))
