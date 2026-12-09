@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
@@ -40,6 +41,10 @@ SECRET_EXT = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".der", ".crt
               ".asc", ".gpg", ".kdbx", ".p7b", ".p7c", ".bks"}
 SECRET_NAMES = {"credentials", ".netrc", ".pgpass", "secrets.json", "secrets.yaml", "secrets.yml", ".htpasswd"}
 SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "ssh_host_")
+# Config files named for secrets, such as secrets.toml, .secrets.prod.yaml,
+# app-credentials.yml or vault.yml. Templates (.example and so on) do not match.
+SECRET_CONFIG_RE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?|vault)(?:[._-][\w.-]*)?\.(?:ya?ml|toml|json|ini|properties|conf|cfg)$")
+SECRET_CONFIG_NAMES = {"database.yml", "database.yaml"}
 ENV_SAFE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 MAX_BYTES = 2 * 1024 * 1024
 MAX_LOCK_BYTES = 30 * 1024 * 1024
@@ -77,7 +82,9 @@ def _is_secret(name: str) -> bool:
         return True
     if low.endswith(".env") and low not in (".env",) and not low.endswith(ENV_SAFE_SUFFIXES):
         return True
-    if low in SECRET_NAMES or low.startswith(SECRET_PREFIXES):
+    if low in SECRET_NAMES or low in SECRET_CONFIG_NAMES or low.startswith(SECRET_PREFIXES):
+        return True
+    if SECRET_CONFIG_RE.search(low):
         return True
     return os.path.splitext(low)[1] in SECRET_EXT
 
@@ -193,19 +200,31 @@ def walk(root: str, opts: Options, report: Report) -> Iterable[Tuple[str, str, T
 
 
 def _read(full: str, rel: str, kind: str, opts: Options, report: Report) -> Optional[str]:
-    try:
-        size = os.path.getsize(full)
-    except OSError:
-        return None
     limit = MAX_LOCK_BYTES if kind in ("cargolock", "pydeps", "gemlock", "composer", "packagejson") else opts.max_bytes
-    if size > limit:
-        report.skipped.setdefault("larger than %d MB" % (limit // (1024 * 1024)), []).append(rel)
-        return None
+    # O_NOFOLLOW refuses a file swapped for a symlink after walk() checked it;
+    # O_NONBLOCK keeps a FIFO from hanging the scan. Size and type come from
+    # the open descriptor, not the path.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with open(full, "rb") as fh:
-            data = fh.read()
+        fd = os.open(full, flags)
     except OSError as exc:
         report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        try:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                report.skipped.setdefault("not a regular file", []).append(rel)
+                return None
+            if st.st_size > limit:
+                report.skipped.setdefault("larger than %d MB" % (limit // (1024 * 1024)), []).append(rel)
+                return None
+            data = fh.read(limit + 1)
+        except OSError as exc:
+            report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
+            return None
+    if len(data) > limit:
+        report.skipped.setdefault("larger than %d MB" % (limit // (1024 * 1024)), []).append(rel)
         return None
     if b"\x00" in data[:8192]:
         report.skipped.setdefault("binary", []).append(rel)
@@ -411,7 +430,17 @@ def scan_file(rel: str, text: str, kind: Tuple[str, str], go_main_dirs: Set[str]
 # --------------------------------------------------------------- post-processing
 REDACT = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "<private key material redacted>"),
-    (re.compile(r"(?i)((?:password|passwd|secret|token|api[_-]?key|private[_-]?key)\w*[\"']?\s*[:=]\s*)([\"']?)[^\s\"',;]{4,}"), r"\1\2<redacted>"),
+    # user:password@ in URLs and DSNs
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@"), r"\1<redacted>@"),
+    # Authorization headers
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}"), r"\1 <redacted>"),
+    # the key argument of jwt.encode/decode/sign/verify when it is a literal
+    (re.compile(r"(?i)(\bjwt\.(?:encode|decode|sign|verify)\s*\([^,()]*,\s*)([\"'`])[^\"'`\n]*\2"), r"\1\2<redacted>\2"),
+    # password = "...", api_key: '...', and similar, quoted (spaces allowed) or
+    # bare; a bare function call (token = jwt.encode(...)) is left readable
+    (re.compile(r"(?i)((?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*[\"']?\s*(?:[:=]=?|=>)\s*)(?:([\"'`])[^\"'`\n]*\2|(?![\w.$]+\s*\()[^\s\"'`,;)]+)"), r"\1<redacted>"),
+    # key = "..." when the value is a quoted literal (key_size=2048 stays readable)
+    (re.compile(r"(?i)(\b(?:\w+_)?key[\"']?\s*(?:[:=]=?|=>)\s*)([\"'`])[^\"'`\n]+\2"), r"\1<redacted>"),
     (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
 ]
 

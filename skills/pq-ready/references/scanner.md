@@ -130,9 +130,27 @@ Skips: `node_modules`, `vendor`, build output, virtual environments and
 similar (unless `--include-vendored`), symlinks, binary and minified files,
 files over 2 MB (30 MB for lockfiles).
 
-Never opens: `.env` files (templates such as `.env.example` are read),
-private keys, certificates, keystores and similar. They are listed under
-"not opened" so a person can check them.
+Never opens:
+
+- `.env` files (templates such as `.env.example` are read);
+- private keys, certificates and keystores (`.pem`, `.key`, `.crt`, `.p12`,
+  `.jks` and similar), SSH keys (`id_rsa` and so on);
+- `credentials`, `.netrc`, `.pgpass`, `.htpasswd`;
+- config files named for secrets: `secrets.*`, `credentials.*` or `vault.*`
+  (also with a prefix or suffix, such as `.secrets.toml`,
+  `app-credentials.yml` or `secrets.prod.yaml`) when they end in `.yaml`,
+  `.yml`, `.toml`, `.json`, `.ini`, `.properties`, `.conf` or `.cfg`, and
+  `database.yml`.
+
+They are listed under "not opened" so a person can check them. A file that is
+not a regular file (a FIFO, for example) is skipped, and a file swapped for a
+symlink during the scan is not followed where the system supports it.
+
+Snippets in every output format hide private key blocks, values assigned to
+names such as `password`, `secret`, `token`, `api_key` or `*_key`, the key
+argument of `jwt.encode`, `jwt.sign` and similar calls, passwords in URLs
+(`user:password@`), `Bearer` and `Basic` credentials, and any run of 40 or more
+key-like characters.
 
 ## Rules
 

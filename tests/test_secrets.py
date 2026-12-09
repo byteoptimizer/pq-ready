@@ -1,0 +1,107 @@
+"""Secret files are not opened, secret values are redacted, reads are safe."""
+
+import os
+import shutil
+import tempfile
+import unittest
+
+import _paths  # noqa: F401
+from pqready import engine, output
+
+SETTING = "GODEBUG: tlsmlkem=0\n"
+
+
+class SecretFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def write(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
+    def test_secret_config_files_are_not_opened(self):
+        names = ["secrets.toml", ".secrets.toml", "credentials.yml", "credentials.yaml",
+                 "vault.yml", "database.yml", "secrets.prod.yaml", "app-credentials.yaml",
+                 "secret.properties"]
+        for n in names:
+            self.write(n, SETTING)
+        rep = engine.scan(self.dir)
+        self.assertEqual(sorted(rep.not_opened), sorted(names))
+        self.assertEqual(rep.files_scanned, 0)
+        self.assertEqual(rep.findings, [])
+
+    def test_templates_and_ordinary_names_are_read(self):
+        for n in ["secrets.yaml.example", "config.yaml", "secret_rotation.py", "keys.yaml"]:
+            self.assertFalse(engine._is_secret(n), n)
+        self.write("secrets.yaml.example", SETTING)
+        rep = engine.scan(self.dir)
+        self.assertEqual(rep.not_opened, [])
+        self.assertEqual(rep.files_scanned, 1)
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "needs O_NOFOLLOW")
+    def test_read_refuses_a_symlink(self):
+        # walk() skips symlinks; this is the case where a file is swapped for
+        # one after walk() looked at it.
+        target = self.write("real.yaml", SETTING)
+        link = os.path.join(self.dir, "swapped.yaml")
+        os.symlink(target, link)
+        rep = engine.Report(root=self.dir)
+        self.assertIsNone(engine._read(link, "swapped.yaml", "settings", engine.Options(), rep))
+        self.assertIn("could not read", rep.skipped)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs mkfifo")
+    def test_fifo_does_not_hang(self):
+        os.mkfifo(os.path.join(self.dir, "pipe.py"))
+        rep = engine.scan(self.dir)
+        self.assertEqual(rep.skipped.get("not a regular file"), ["pipe.py"])
+
+
+class RedactionTest(unittest.TestCase):
+    CASES = [
+        ('token = jwt.encode(payload, "my secret", algorithm="HS256")', "my secret"),
+        ("jwt.sign(p, 'abc', { algorithm: 'HS256' })", "abc"),
+        ("password=abc", "abc"),
+        ('password: "hunter two"', "hunter two"),
+        ("if password == 'hunter2':", "hunter2"),
+        ('DB = "postgres://admin:s3cr3t@db:5432/app"', "s3cr3t"),
+        ('key = "abcdefg"', "abcdefg"),
+        ('signing_key: "abcdefg"', "abcdefg"),
+        ('h["Authorization"] = "Bearer abc.def.ghi"', "abc.def.ghi"),
+        ("-----BEGIN RSA PRIVATE KEY----- MIIEow", "MIIEow"),
+        ("x = '" + "A" * 48 + "'", "A" * 48),
+    ]
+
+    def test_values_are_redacted(self):
+        for line, secret in self.CASES:
+            out = engine.snippet(line)
+            self.assertNotIn(secret, out, line)
+            self.assertIn("redacted", out, line)
+
+    def test_crypto_context_stays_readable(self):
+        for line in ["rsa.generate_private_key(public_exponent=65537, key_size=2048)",
+                     'ctx.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256")',
+                     'token = jwt.encode(payload, k, algorithm="RS256")']:
+            self.assertEqual(engine.snippet(line), line)
+
+    def test_reports_do_not_contain_the_secret(self):
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write('import jwt\n\ntok = jwt.encode({"a": 1}, "TopSecretValue", algorithm="RS256")\n')
+            rep = engine.scan(d)
+            self.assertTrue(rep.findings, "expected a JOSE finding on the line")
+            rendered = [output.to_text(rep, show_info=True), output.to_json(rep),
+                        output.to_sarif(rep), output.to_cbom(rep, "app")]
+            for text in rendered:
+                self.assertNotIn("TopSecretValue", text)
+        finally:
+            shutil.rmtree(d)
+
+
+if __name__ == "__main__":
+    unittest.main()
