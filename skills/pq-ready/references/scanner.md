@@ -139,11 +139,12 @@ Never opens:
 - private keys, certificates and keystores (`.pem`, `.key`, `.crt`, `.p12`,
   `.jks` and similar), SSH keys (`id_rsa` and so on);
 - `credentials`, `.netrc`, `.pgpass`, `.htpasswd`;
-- config files named for secrets: `secrets.*` or `credentials.*` (also with a
-  prefix or suffix, such as `.secrets.toml`, `app-credentials.yml` or
-  `secrets.prod.yaml`) when they end in `.yaml`, `.yml`, `.toml`, `.json`,
-  `.ini`, `.properties`, `.conf` or `.cfg`, plus `database.yml` and
-  `vault.yml`. Templates such as `secrets.example.yaml` are read.
+- config files named for secrets: `secrets` or `credentials` (optionally
+  with a leading dot and an environment such as `.prod`, `-dev` or `.local`)
+  ending in `.yaml`, `.yml`, `.toml`, `.json`, `.ini`, `.properties`, `.conf`
+  or `.cfg`, such as `secrets.toml` or `.secrets.prod.yaml`, plus
+  `database.yml` and `vault.yml`. Names that only contain the word, such as
+  `sealed-secrets-controller.yaml` or `secrets.example.yaml`, are read.
 
 They are listed under "not opened" so a person can check them. A file that is
 not a regular file (a FIFO or a device, for example) is skipped. A file or
@@ -151,10 +152,12 @@ directory swapped for a symlink during the scan is not followed: the file is
 opened with `O_NOFOLLOW` where the system has it, and skipped if its real path
 is outside the scanned tree.
 
-Reports carry no source lines by default: each finding has a file, a line, a
-rule and a fix, and the agent reads the code itself. Values the scanner read
-(finding details, versions and names in the inventory, "could not check"
-items) and the reasons in your suppression comments do appear. In those
+Reports carry no full source lines by default: each finding has a file, a
+line, a rule and a fix, and the agent reads the code itself. Values the
+scanner read do appear: finding details (the setting a finding is about,
+which can be most of a directive line, such as `protocols tls1.2` or a
+`//go:debug` line), versions and names in the inventory, "could not check"
+items, and the reasons in your suppression comments. In those
 fields these are always hidden:
 
 - everything between `scheme://` and the last `@` of a URL (user, password or
@@ -162,14 +165,14 @@ fields these are always hidden:
   `unix(`;
 - the rest of the text after a name containing `password`, `secret`,
   `token`, `credential` or `api_key` (so `DB_PASSWORD` and `client_secret`
-  too) followed by `=`, `:` or `=>`;
-- the rest of the text after an `Authorization` header name;
+  too) followed by `=`, `:` or `=>`, also inside quotes or escaped JSON;
+- the rest of the text after the word `Authorization`;
 - private key blocks.
 
 Some well-known token shapes (AWS access key IDs, GitHub, GitLab, Slack and
 Stripe tokens, OpenAI style `sk-` keys, `Bearer` and `Basic` credentials)
 are hidden too, best effort. The filter can also hide harmless text, such as
-a tag after an image named `tokenizer`. Do not put secrets in suppression
+a tag after an image named `tokenizer` or `myorg/token`. Do not put secrets in suppression
 comments.
 
 With `--snippets`, text and JSON reports add the finding's line, with every

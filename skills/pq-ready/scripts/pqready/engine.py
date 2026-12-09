@@ -42,9 +42,11 @@ SECRET_EXT = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".der", ".crt
 SECRET_NAMES = {"credentials", ".netrc", ".pgpass", "secrets.json", "secrets.yaml", "secrets.yml", ".htpasswd"}
 SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "ssh_host_")
 # Config files named for secrets, such as secrets.toml, .secrets.prod.yaml or
-# app-credentials.yml. Templates (secrets.example.yaml and so on) are read.
-SECRET_CONFIG_RE = re.compile(r"(?:^|[._-])(?:secrets?|credentials?)(?:[._-][\w.-]*)?\.(?:ya?ml|toml|json|ini|properties|conf|cfg)$")
-SECRET_TEMPLATE_RE = re.compile(r"[._-](?:example|sample|template|dist|tmpl|tpl)[._-]")
+# credentials.local.json. Other names that only contain the word, such as
+# sealed-secrets-controller.yaml or secrets.example.yaml, are read.
+SECRET_CONFIG_RE = re.compile(r"^\.?(?:secrets?|credentials?)"
+                              r"(?:[._-](?:prod|production|dev|development|local|staging|stage|test|qa|uat|live|private))?"
+                              r"\.(?:ya?ml|toml|json|ini|properties|conf|cfg)$")
 SECRET_CONFIG_NAMES = {"database.yml", "database.yaml", "vault.yml", "vault.yaml"}
 ENV_SAFE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 MAX_BYTES = 2 * 1024 * 1024
@@ -87,7 +89,7 @@ def _is_secret(name: str) -> bool:
         return True
     if low in SECRET_NAMES or low in SECRET_CONFIG_NAMES or low.startswith(SECRET_PREFIXES):
         return True
-    if SECRET_CONFIG_RE.search(low) and not SECRET_TEMPLATE_RE.search(low):
+    if SECRET_CONFIG_RE.search(low):
         return True
     return os.path.splitext(low)[1] in SECRET_EXT
 
@@ -464,7 +466,7 @@ _Q = re.compile(r"[bBrRuUfF]{0,2}(?:\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)"
 # One token is a run of these words and numbers, such as SHA256withRSA,
 # X25519MLKEM768 or PKCS1Padding.
 _CRYPTO_TOKEN = re.compile(
-    r"(?i)^(?:rsa|dsa|ecdsa|ecdhe|ecdh|dhe|dh|edh|eddsa|ed25519|ed448|x25519|x448|secp|prime|curve|brainpool|"
+    r"(?i)^(?:rsa|dsa|ec|ecdsa|ecdhe|ecdh|dhe|dh|edh|eddsa|ed25519|ed448|x25519|x448|secp|prime|curve|brainpool|"
     r"aes|des|ede|rc4|chacha|poly|gcm|cbc|ecb|ctr|ccm|cfb|ofb|sha|md5|hmac|hkdf|pbkdf|scrypt|argon|bcrypt|"
     r"oaep|pss|pkcs|mgf|padding|no|tls|tlsv|ssl|sslv|dtls|hs|rs|es|ps|none|mlkem|kyber|mldsa|slhdsa|ml|kem|kex|slh|"
     r"dsa|null|aead|with|and|alg|enc|elb|security|policy|cipher|ciphers|groups|curves|named|"
@@ -478,6 +480,10 @@ def _keep_literal(lit: str) -> bool:
     if not body or len(body) > 48:
         return not body
     tokens = [t for t in re.split(r"[-_:.+/ =,]+", body) if t]
+    # A lone number-like token such as "839201" or "a1b2c3d4" is hidden: it is
+    # more likely a PIN than an algorithm name ("X25519" is the exception).
+    if len(tokens) == 1 and re.fullmatch(r"(?:[a-z]?\d+)+", body, re.I) and body.lower() not in ("x25519", "x448"):
+        return False
     return bool(tokens) and all(t.lower() in _CRYPTO_SINGLE or _CRYPTO_TOKEN.match(t) for t in tokens)
 
 
@@ -487,12 +493,13 @@ def _redact_literals(s: str) -> str:
         lit = m.group(0)
         if not lit.lstrip(_PREFIX)[:1] in "\"'`":
             continue  # matched only prefix letters
-        if m.start() and (s[m.start() - 1].isalnum() or s[m.start() - 1] == "_") and lit[0] in _PREFIX:
-            continue
+        start = m.start()
+        if start and (s[start - 1].isalnum() or s[start - 1] == "_") and lit[0] in _PREFIX:
+            start += len(lit) - len(lit.lstrip(_PREFIX))  # an identifier, not a string prefix
         if _keep_literal(lit):
             continue
         q = lit.lstrip(_PREFIX)[0]
-        out.append(s[i:m.start()] + q + "<redacted>" + q)
+        out.append(s[i:start] + q + "<redacted>" + q)
         i = m.end()
     out.append(s[i:])
     return "".join(out)
@@ -501,22 +508,20 @@ def _redact_literals(s: str) -> str:
 # Secret shapes hidden in every value a report prints (details, versions,
 # could-not-check items, suppression reasons) and in snippets.
 _NAME = r"(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
-_OP = r"[\"'\]]*\s*(?:=>|\|\|=|\?\?=|[!:=+]?==?|(?<!:):(?!:))\s*"
-# A secret name anywhere in a word (DB_PASSWORD, client_secret, dbPassword),
-# but not right after a / as in the image myorg/token:1.2. Its value is
-# hidden to the end of the text.
-_NAME_START = r"(?<!/)"
-_NAME_VALUE = (re.compile(r"(?i)(" + _NAME_START + _NAME + _OP + r")\S.*"), r"\1<redacted>")
+_OP = r"[\\\"'\]]*\s*(?:=>|\|\|=|\?\?=|[!:=+]?==?|(?<!:):(?!:))\s*"
+# A secret name anywhere in a word (DB_PASSWORD, client_secret, dbPassword).
+# Its value is hidden to the end of the text.
+_NAME_VALUE = (re.compile(r"(?i)(" + _NAME + _OP + r")\S.*"), r"\1<redacted>")
 SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----.*"), "<private key material redacted>"),
     # Everything between scheme:// and the last @ of the same word (user,
     # password, or a token used as the user name)
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)\S*@"), r"\1<redacted>@"),
+    (re.compile(r"(?i)([a-z][a-z0-9+._-]*://)\S*@"), r"\1<redacted>@"),
     # DSNs without a scheme: user:password@tcp(...) or @unix(...)
-    (re.compile(r"(?i)\b([\w.-]+:)\S*@(?=(?:tcp|unix)\()"), r"\1<redacted>@"),
+    (re.compile(r"(?i)([\w.-]*:)\S*@(?=(?:tcp|unix)\()"), r"\1<redacted>@"),
     _NAME_VALUE,
     # Everything after an Authorization header name
-    (re.compile(r"(?i)(\bauthorization[\"']?\s*(?:=>|[:=])\s*)\S.*"), r"\1<redacted>"),
+    (re.compile(r"(?i)(authorization[\\\"'\]]*\s*(?:=>|[:=]|\s)\s*)\S.*"), r"\1<redacted>"),
     # Best effort: other Authorization credentials and well-known token shapes
     (re.compile(r"\b([Bb]earer|[Bb]asic|BEARER|BASIC)\s+(?=\S*(?:[0-9+/=]|[a-z][A-Z]|[A-Z][a-z]))[A-Za-z0-9._~+/=-]{8,}"),
      r"\1 <redacted>"),
@@ -526,7 +531,7 @@ SECRET_PATTERNS = [
 ]
 # In a source line, a function call after the name (token = jwt.encode(...))
 # is code, not a secret, so it stays readable; quoted values are already hidden.
-_CODE_VALUE = (re.compile(r"(?i)(" + _NAME_START + _NAME + _OP + r")(?![\w.$]+\s*\()(?![\"'`])\S.*"), r"\1<redacted>")
+_CODE_VALUE = (re.compile(r"(?i)(" + _NAME + _OP + r")(?![\w.$]+\s*\()\S.*"), r"\1<redacted>")
 REDACT = [_CODE_VALUE if p is _NAME_VALUE else p for p in SECRET_PATTERNS] + [
     (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
 ]

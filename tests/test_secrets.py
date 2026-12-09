@@ -26,7 +26,7 @@ class SecretFilesTest(unittest.TestCase):
 
     def test_secret_config_files_are_not_opened(self):
         names = ["secrets.toml", ".secrets.toml", "credentials.yml", "credentials.yaml",
-                 "vault.yml", "vault.yaml", "database.yml", "secrets.prod.yaml", "app-credentials.yaml",
+                 "vault.yml", "vault.yaml", "database.yml", "secrets.prod.yaml", "credentials.local.json",
                  "secret.properties"]
         for n in names:
             self.write(n, SETTING)
@@ -36,7 +36,8 @@ class SecretFilesTest(unittest.TestCase):
         self.assertEqual(rep.findings, [])
 
     def test_templates_and_ordinary_names_are_read(self):
-        for n in ["secrets.yaml.example", "secrets.example.yaml", "credentials.sample.json",
+        for n in ["sealed-secrets-controller.yaml", "external-secrets.yaml", "example-secrets.yaml",
+                  "secrets-store-csi-driver.yaml", "secrets.yaml.example", "secrets.example.yaml", "credentials.sample.json",
                   "secrets.template.yml", "secrets.dist.toml", "config.yaml", "secret_rotation.py",
                   "keys.yaml", "vault-values.yaml", "vault.conf"]:
             self.assertFalse(engine._is_secret(n), n)
@@ -120,6 +121,12 @@ class RedactionTest(unittest.TestCase):
             out = engine.snippet(line)
             self.assertNotIn(secret, out, line)
             self.assertIn("redacted", out, line)
+
+    def test_snippet_edge_cases(self):
+        for line, secret in [('x = foo(abcdef"hunter2xyz")', "hunter2xyz"),
+                             ('password = "839201"', "839201"),
+                             ('token: "a1b2c3d4"', "a1b2c3d4")]:
+            self.assertNotIn(secret, engine.snippet(line), line)
 
     def test_literals_are_hidden_unless_they_name_algorithms(self):
         self.assertEqual(engine.snippet('x = "hello world"'), 'x = "<redacted>"')
@@ -223,10 +230,18 @@ class RedactionTest(unittest.TestCase):
             ('"Authorization": ["Bearer abcdefghijklmnop"]', "abcdefghijklmnop"),
             ("Authorization => 'Bearer abcdefghijkl'", "abcdefghijkl"),
             ("sk-proj-abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnop"),
+            ("see /password=hunter2xyz", "hunter2xyz"),
+            ("net use /password:hunter2xyz", "hunter2xyz"),
+            ("HTTP_AUTHORIZATION: Negotiate hunter2xyz", "hunter2xyz"),
+            ('headers["Authorization"] = "Negotiate hunter2xyz"', "hunter2xyz"),
+            ('proxy_set_header Authorization "Negotiate hunter2xyz";', "hunter2xyz"),
+            ('{\\"password\\":\\"hunter2xyz\\"}', "hunter2xyz"),
+            ("my_db://user:hunter2xyz@host", "hunter2xyz"),
+            (":hunter2xyz@tcp(h)/db", "hunter2xyz"),
         ]
         for text, secret in cases:
             self.assertNotIn(secret, engine.redact_value(text), text)
-        for text in ["myorg/token:1.2.3", "basic configuration", "org/sk-learn-runtime:1",
+        for text in ["basic configuration", "org/sk-learn-runtime:1",
                      "ELBSecurityPolicy-TLS13-1-2-Ext2-2021-06", "openssl 3.5.1"]:
             self.assertEqual(engine.redact_value(text), text)
 

@@ -25,7 +25,8 @@ Security problems in the skill and its scripts, for example:
   secrets), following a symlink inside the tree it scans, using the network,
   or writing inside the scanned tree anything other than the `--output` or
   `--write-baseline` file you named.
-- A report made without `--snippets` showing a source line, or showing a
+- A report made without `--snippets` showing source code other than the
+  setting a finding is about, or showing a
   secret of a kind the "always hidden" list in `scanner.md` covers (URL
   credentials, a value after `password=` or `token:` and similar, an
   `Authorization` header value, a private key block). Secrets that get
