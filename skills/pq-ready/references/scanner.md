@@ -150,16 +150,21 @@ directory swapped for a symlink during the scan is not followed: the file is
 opened with `O_NOFOLLOW` where the system has it, and skipped if its real path
 is outside the scanned tree.
 
-Reports carry no source code by default: each finding has a file, a line, a
-rule and a fix, and the agent reads the code itself. With `--snippets`, text
-and JSON reports add the finding's line, with every quoted string hidden
-except short ones made only of algorithm, cipher suite and protocol names
-(such as `"RS256"` or `"X25519MLKEM768"`), and with private key blocks,
-unquoted values after names such as `password` or `token`, passwords in URLs,
-`Bearer` and `Basic` credentials and runs of 40 or more key-like characters
-hidden too. This redaction is a pattern match and can miss a secret, so do not
-share a `--snippets` report outside your team. Details and suppression reasons
-get the same redaction.
+Reports carry no source lines by default: each finding has a file, a line, a
+rule and a fix, and the agent reads the code itself. Values the scanner read
+(versions, settings, policy and image names) and your suppression reasons do
+appear. In those, and in everything else a report prints, passwords in URLs
+and DSNs (`user:password@`), `Bearer` and `Basic` credentials, values after
+names such as `password`, `secret`, `token` or `api_key`, private key blocks
+and well-known token shapes (AWS access keys, GitHub, GitLab, Slack and
+Stripe tokens) are hidden.
+
+With `--snippets`, text and JSON reports add the finding's line, with every
+quoted string hidden except short ones made only of algorithm, cipher suite
+and protocol names (such as `"RS256"` or `"X25519MLKEM768"`), and runs of 40
+or more key-like characters hidden too. Snippet redaction is a pattern match
+and can miss a secret, so do not share a `--snippets` report outside your
+team.
 
 ## Rules
 

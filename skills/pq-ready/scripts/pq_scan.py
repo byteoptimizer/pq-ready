@@ -37,7 +37,7 @@ def main(argv=None) -> int:
     p.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="skip paths matching this glob (repeatable)")
     p.add_argument("--include-vendored", action="store_true", help="also scan node_modules, vendor, build output and similar")
     p.add_argument("--snippets", action="store_true",
-                   help="include the source line of each finding in text and JSON output (quoted strings and secrets redacted)")
+                   help="include the source line of each finding in text and JSON output, with quoted strings and likely secrets hidden (best effort: do not share outside your team)")
     p.add_argument("--show-info", action="store_true", help="list info findings one by one in text output")
     p.add_argument("--list-rules", action="store_true", help="print the rule catalog and exit")
     args = p.parse_args(argv)

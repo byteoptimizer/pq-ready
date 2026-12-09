@@ -498,8 +498,11 @@ def _redact_literals(s: str) -> str:
     return "".join(out)
 
 
-# Unquoted values: these run after quoted literals are hidden.
-REDACT = [
+# Secret shapes hidden in every value a report prints (details, versions,
+# could-not-check items, suppression reasons) and in snippets.
+_NAME = r"(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
+_OP = r"[\"'\]]*\s*(?:=>|\|\|=|\?\?=|[!:=+]?==?|(?<!:):(?!:))\s*"
+SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "<private key material redacted>"),
     # user:password@ in URLs and DSNs
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@\"'`]*:)[^\s\"'`/]*?@"), r"\1<redacted>@"),
@@ -507,12 +510,23 @@ REDACT = [
     # Authorization credentials
     (re.compile(r"(?i)\b(bearer|basic)\s+(?!(?:auth\w*|usage|access|example|token|scheme|realm|of|the|and|for|is|to)\b)"
                 r"[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
-    # password=abc, --token abc, API_KEY: abc and similar (not a function call)
-    (re.compile(r"(?i)((?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
-                r"[\"'\]]*\s*(?:=>|\|\|=|\?\?=|[!:=+]?==?|(?<!:):(?!:))\s*)(?![\w.$]+\s*\()(?![\"'`])[^\s\"'`,;)]+"),
-     r"\1<redacted>"),
+    # Well-known token shapes (AWS, GitHub, GitLab, Slack, Stripe and similar)
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\b(?:gh[pousr]_|github_pat_|glpat-|xox[abpr]-|sk_live_|sk-)[A-Za-z0-9_-]{8,}"),
+     "<redacted>"),
+    # password = "...", token: abc and similar (not a function call)
+    (re.compile(r"(?i)(" + _NAME + _OP + r")(?:\"[^\"]*\"?|'[^']*'?|`[^`]*`?)"), r"\1<redacted>"),
+    (re.compile(r"(?i)(" + _NAME + _OP + r")(?![\w.$]+\s*\()(?![\"'`])[^\s\"'`,;)]+"), r"\1<redacted>"),
+]
+REDACT = SECRET_PATTERNS + [
     (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
 ]
+
+
+def redact_value(text: str) -> str:
+    """Hide secret shapes in a value the scanner read, keeping the rest."""
+    for rx, rep in SECRET_PATTERNS:
+        text = rx.sub(rep, text)
+    return text
 
 
 def snippet(line: str) -> str:
@@ -568,11 +582,9 @@ def _postprocess(rel: str, res: FileResult, raw_lines: List[str], code_lines: Li
         test = is_test_path(rel) or any(a <= f.line <= b for a, b in test_ranges)
         if 0 < f.line <= len(raw_lines):
             f.snippet = snippet(raw_lines[f.line - 1])
-        if f.detail:
-            f.detail = snippet(f.detail)
         for ids, reason in sup.get(f.line, []):
             if f.rule_id in ids or "*" in ids:
-                f.suppressed = snippet(reason) if reason else "(no reason given)"
+                f.suppressed = reason or "(no reason given)"
                 break
         if test and f.tier in ("high", "medium"):
             f.context = "test"
@@ -649,11 +661,18 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
             f.reason += (" No package main was found in this module, so this is a library: the go.mod of "
                          "each program that imports it decides.")
     _fingerprints(report.findings)
-    if not opts.snippets:
-        # Reports carry no source code by default: redaction is a pattern
-        # match and can miss a secret. Fingerprints are already computed.
-        for f in report.findings:
+    for f in report.findings:
+        if not opts.snippets:
+            # No source lines by default: snippet redaction is a pattern match
+            # and can miss a secret. Fingerprints are already computed.
             f.snippet = ""
+        f.detail = redact_value(f.detail)
+        if f.suppressed:
+            f.suppressed = redact_value(f.suppressed)
+    for x in report.facts:
+        x.name, x.version, x.note = redact_value(x.name), redact_value(x.version), redact_value(x.note)
+    for u in report.unchecked:
+        u.what = redact_value(u.what)
     if baseline is not None:
         report.baseline_used = True
         current = {f.fingerprint for f in report.findings}

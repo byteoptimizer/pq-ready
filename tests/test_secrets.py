@@ -177,6 +177,30 @@ class RedactionTest(unittest.TestCase):
         b = self.scan_app(self.APP, engine.Options(snippets=True))
         self.assertEqual([f.fingerprint for f in a.findings], [f.fingerprint for f in b.findings])
 
+    def test_default_report_hides_secrets_in_values(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        files = {
+            "package.json": '{"dependencies": {"jsonwebtoken": '
+                            '"git+https://deploy:ghp_SuperSecretTok3n99@github.com/org/jsonwebtoken.git"}}\n',
+            ".nvmrc": "lts/hydrogen token=abc123secretXYZ\n",
+            "app.py": "from cryptography.hazmat.primitives.asymmetric import rsa\n"
+                      "k = rsa.generate_private_key(public_exponent=65537, key_size=2048)"
+                      "  # pq-ready: ignore[*] approved by ops, AKIAIOSFODNN7EXAMPLE password=hunter2xyz\n",
+            "values.yaml": "ssl_policy: ELBSecurityPolicy-TLS13-1-2-Ext2-2021-06\n",
+        }
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write(text)
+        rep = engine.scan(d)
+        rendered = self.render_all(rep)
+        for text in rendered:
+            for secret in ("SuperSecretTok3n", "abc123secretXYZ", "AKIAIOSFODNN7EXAMPLE", "hunter2xyz"):
+                self.assertNotIn(secret, text)
+            self.assertNotIn("generate_private_key", text)
+        # Values that are not secrets stay readable.
+        self.assertIn("ELBSecurityPolicy-TLS13-1-2-Ext2-2021-06", rendered[0])
+
     def test_suppression_reason_is_redacted(self):
         src = ('import jwt\n\n# pq-ready: ignore[*] password=hunter2xyz\n'
                'tok = jwt.encode({"a": 1}, k, algorithm="RS256")\n')
