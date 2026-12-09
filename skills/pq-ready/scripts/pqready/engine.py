@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
@@ -40,6 +41,13 @@ SECRET_EXT = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".der", ".crt
               ".asc", ".gpg", ".kdbx", ".p7b", ".p7c", ".bks"}
 SECRET_NAMES = {"credentials", ".netrc", ".pgpass", "secrets.json", "secrets.yaml", "secrets.yml", ".htpasswd"}
 SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "ssh_host_")
+# Config files named for secrets, such as secrets.toml, .secrets.prod.yaml or
+# credentials.local.json. Other names that only contain the word, such as
+# sealed-secrets-controller.yaml or secrets.example.yaml, are read.
+SECRET_CONFIG_RE = re.compile(r"^\.?(?:secrets?|credentials?)"
+                              r"(?:[._-](?:prod|production|dev|development|local|staging|stage|test|qa|uat|live|private))?"
+                              r"\.(?:ya?ml|toml|json|ini|properties|conf|cfg)$")
+SECRET_CONFIG_NAMES = {"database.yml", "database.yaml", "vault.yml", "vault.yaml"}
 ENV_SAFE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 MAX_BYTES = 2 * 1024 * 1024
 MAX_LOCK_BYTES = 30 * 1024 * 1024
@@ -54,6 +62,7 @@ class Options:
     excludes: List[str] = field(default_factory=list)
     include_vendored: bool = False
     max_bytes: int = MAX_BYTES
+    snippets: bool = False  # keep the redacted source line in each finding
 
 
 @dataclass
@@ -67,6 +76,7 @@ class Report:
     skipped: Dict[str, List[str]] = field(default_factory=dict)
     baseline_used: bool = False
     baseline_absent: int = 0
+    real_root: str = ""
     version: str = VERSION
 
 
@@ -77,7 +87,9 @@ def _is_secret(name: str) -> bool:
         return True
     if low.endswith(".env") and low not in (".env",) and not low.endswith(ENV_SAFE_SUFFIXES):
         return True
-    if low in SECRET_NAMES or low.startswith(SECRET_PREFIXES):
+    if low in SECRET_NAMES or low in SECRET_CONFIG_NAMES or low.startswith(SECRET_PREFIXES):
+        return True
+    if SECRET_CONFIG_RE.search(low):
         return True
     return os.path.splitext(low)[1] in SECRET_EXT
 
@@ -180,9 +192,17 @@ def walk(root: str, opts: Options, report: Report) -> Iterable[Tuple[str, str, T
         for fn in sorted(filenames):
             rel = rel_dir + fn
             full = os.path.join(dirpath, fn)
-            if os.path.islink(full):
-                continue
             if any(fnmatch.fnmatch(rel, g) for g in opts.excludes):
+                continue
+            try:
+                st = os.lstat(full)
+            except OSError as exc:
+                report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                report.skipped.setdefault("not a regular file", []).append(rel)
                 continue
             if _is_secret(fn):
                 report.not_opened.append(rel)
@@ -193,19 +213,47 @@ def walk(root: str, opts: Options, report: Report) -> Iterable[Tuple[str, str, T
 
 
 def _read(full: str, rel: str, kind: str, opts: Options, report: Report) -> Optional[str]:
-    try:
-        size = os.path.getsize(full)
-    except OSError:
-        return None
     limit = MAX_LOCK_BYTES if kind in ("cargolock", "pydeps", "gemlock", "composer", "packagejson") else opts.max_bytes
-    if size > limit:
-        report.skipped.setdefault("larger than %d MB" % (limit // (1024 * 1024)), []).append(rel)
-        return None
+    # O_NOFOLLOW refuses a file swapped for a symlink after walk() checked it;
+    # O_NONBLOCK keeps a FIFO from hanging the scan. Size and type come from
+    # the open descriptor, not the path.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with open(full, "rb") as fh:
-            data = fh.read()
+        fd = os.open(full, flags)
     except OSError as exc:
         report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        # O_NOFOLLOW covers only the last path part. If a directory on the way
+        # was swapped for a symlink, the real path leaves the scan root.
+        # The inode check catches a directory swapped back after the open.
+        base = report.real_root or os.path.realpath(report.root)
+        real = os.path.realpath(full)
+        try:
+            st = os.fstat(fh.fileno())
+            inside = real == base or real.startswith(base.rstrip(os.sep) + os.sep)
+            if inside:
+                at_path = os.stat(real)
+                inside = (at_path.st_dev, at_path.st_ino) == (st.st_dev, st.st_ino)
+        except OSError as exc:
+            report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
+            return None
+        if not inside:
+            report.skipped.setdefault("moved outside the scanned tree", []).append(rel)
+            return None
+        try:
+            if not stat.S_ISREG(st.st_mode):
+                report.skipped.setdefault("not a regular file", []).append(rel)
+                return None
+            if st.st_size > limit:
+                report.skipped.setdefault("larger than %d MB" % (limit // (1024 * 1024)), []).append(rel)
+                return None
+            data = fh.read(limit + 1)
+        except OSError as exc:
+            report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
+            return None
+    if len(data) > limit:
+        report.skipped.setdefault("larger than %d MB" % (limit // (1024 * 1024)), []).append(rel)
         return None
     if b"\x00" in data[:8192]:
         report.skipped.setdefault("binary", []).append(rel)
@@ -409,15 +457,95 @@ def scan_file(rel: str, text: str, kind: Tuple[str, str], go_main_dirs: Set[str]
 
 
 # --------------------------------------------------------------- post-processing
-REDACT = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "<private key material redacted>"),
-    (re.compile(r"(?i)((?:password|passwd|secret|token|api[_-]?key|private[_-]?key)\w*[\"']?\s*[:=]\s*)([\"']?)[^\s\"',;]{4,}"), r"\1\2<redacted>"),
+# Snippets hide every quoted literal (optional b/r/u/f prefix, triple quotes,
+# escapes, a value left open at the end of the line), except short ones made
+# only of algorithm, cipher suite and protocol names, such as "RS256" or
+# "ECDHE-RSA-AES128-GCM-SHA256", which are what a finding is about.
+_Q = re.compile(r"[bBrRuUfF]{0,2}(?:\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)"
+                r"|\"(?:\\.|[^\"\\])*(?:\"|$)|'(?:\\.|[^'\\])*(?:'|$)|`(?:\\.|[^`\\])*(?:`|$))")
+# One token is a run of these words and numbers, such as SHA256withRSA,
+# X25519MLKEM768 or PKCS1Padding.
+_CRYPTO_TOKEN = re.compile(
+    r"(?i)^(?:rsa|dsa|ec|ecdsa|ecdhe|ecdh|dhe|dh|edh|eddsa|ed25519|ed448|x25519|x448|secp|prime|curve|brainpool|"
+    r"aes|des|ede|rc4|chacha|poly|gcm|cbc|ecb|ctr|ccm|cfb|ofb|sha|md5|hmac|hkdf|pbkdf|scrypt|argon|bcrypt|"
+    r"oaep|pss|pkcs|mgf|padding|no|tls|tlsv|ssl|sslv|dtls|hs|rs|es|ps|none|mlkem|kyber|mldsa|slhdsa|ml|kem|kex|slh|"
+    r"dsa|null|aead|with|and|alg|enc|elb|security|policy|cipher|ciphers|groups|curves|named|"
+    r"encrypt|decrypt|sign|verify|derive|bits|wrap|unwrap|key|[a-z]?\d+|[rkv]\d+)+$")
+_CRYPTO_SINGLE = {"p", "r", "k", "v", "x"}
+_PREFIX = "bBrRuUfF"
+
+
+def _keep_literal(lit: str) -> bool:
+    body = lit.lstrip(_PREFIX).strip("\"'`")
+    if not body or len(body) > 48:
+        return not body
+    tokens = [t for t in re.split(r"[-_:.+/ =,]+", body) if t]
+    # A lone number-like token such as "839201" or "a1b2c3d4" is hidden: it is
+    # more likely a PIN than an algorithm name ("X25519" is the exception).
+    if len(tokens) == 1 and re.fullmatch(r"(?:[a-z]?\d+)+", body, re.I) and body.lower() not in ("x25519", "x448"):
+        return False
+    return bool(tokens) and all(t.lower() in _CRYPTO_SINGLE or _CRYPTO_TOKEN.match(t) for t in tokens)
+
+
+def _redact_literals(s: str) -> str:
+    out, i = [], 0
+    for m in _Q.finditer(s):
+        lit = m.group(0)
+        if not lit.lstrip(_PREFIX)[:1] in "\"'`":
+            continue  # matched only prefix letters
+        start = m.start()
+        if start and (s[start - 1].isalnum() or s[start - 1] == "_") and lit[0] in _PREFIX:
+            start += len(lit) - len(lit.lstrip(_PREFIX))  # an identifier, not a string prefix
+        if _keep_literal(lit):
+            continue
+        q = lit.lstrip(_PREFIX)[0]
+        out.append(s[i:start] + q + "<redacted>" + q)
+        i = m.end()
+    out.append(s[i:])
+    return "".join(out)
+
+
+# Secret shapes hidden in every value a report prints (details, versions,
+# could-not-check items, suppression reasons) and in snippets.
+_NAME = r"(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
+_OP = r"[\\\"'\]]*\s*(?:=>|\|\|=|\?\?=|[!:=+]?==?|(?<!:):(?!:))\s*"
+# A secret name anywhere in a word (DB_PASSWORD, client_secret, dbPassword).
+# Its value is hidden to the end of the text.
+_NAME_VALUE = (re.compile(r"(?i)(" + _NAME + _OP + r")\S.*"), r"\1<redacted>")
+SECRET_PATTERNS = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----.*"), "<private key material redacted>"),
+    # Everything between scheme:// and the last @ of the same word (user,
+    # password, or a token used as the user name)
+    (re.compile(r"(?i)([a-z][a-z0-9+._-]*://)\S*@"), r"\1<redacted>@"),
+    # DSNs without a scheme: user:password@tcp(...) or @unix(...)
+    (re.compile(r"(?i)([\w.-]*:)\S*@(?=(?:tcp|unix)\()"), r"\1<redacted>@"),
+    _NAME_VALUE,
+    # Everything after an Authorization header name
+    (re.compile(r"(?i)(authorization[\\\"'\]]*\s*(?:=>|[:=]|\s)\s*)\S.*"), r"\1<redacted>"),
+    # Best effort: other Authorization credentials and well-known token shapes
+    (re.compile(r"\b([Bb]earer|[Bb]asic|BEARER|BASIC)\s+(?=\S*(?:[0-9+/=]|[a-z][A-Z]|[A-Z][a-z]))[A-Za-z0-9._~+/=-]{8,}"),
+     r"\1 <redacted>"),
+    (re.compile(r"(?:(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z]))"
+                r"|\b(?:gh[pousr]_|github_pat_|gl(?:pat|rt|dt|ptt|oas)-|xox[a-z]-|xapp-|[sr]k_(?:live|test)_|whsec_)[A-Za-z0-9_-]{8,}"
+                r"|\bsk-[A-Za-z0-9_-]{20,}|hooks\.slack\.com/services/\S+"), "<redacted>"),
+]
+# In a source line, a function call after the name (token = jwt.encode(...))
+# is code, not a secret, so it stays readable; quoted values are already hidden.
+_CODE_VALUE = (re.compile(r"(?i)(" + _NAME + _OP + r")(?![\w.$]+\s*\()\S.*"), r"\1<redacted>")
+REDACT = [_CODE_VALUE if p is _NAME_VALUE else p for p in SECRET_PATTERNS] + [
     (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
 ]
 
 
+def redact_value(text: str) -> str:
+    """Hide secret shapes in a value the scanner read, keeping the rest."""
+    for rx, rep in SECRET_PATTERNS:
+        text = rx.sub(rep, text)
+    return text
+
+
 def snippet(line: str) -> str:
-    s = line.strip()
+    s = _redact_literals(line.strip())
     for rx, rep in REDACT:
         s = rx.sub(rep, s)
     return s if len(s) <= 160 else s[:157] + "..."
@@ -515,6 +643,7 @@ def baseline_document(report: Report) -> Dict[str, object]:
 def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]] = None) -> Report:
     opts = opts or Options()
     report = Report(root=root)
+    report.real_root = os.path.realpath(root)
     go_main_dirs: Set[str] = set()
     gomods: List[Tuple[str, Finding]] = []
     cargo_manifests: Dict[str, str] = {}  # Cargo.toml path -> text
@@ -547,6 +676,18 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
             f.reason += (" No package main was found in this module, so this is a library: the go.mod of "
                          "each program that imports it decides.")
     _fingerprints(report.findings)
+    for f in report.findings:
+        if not opts.snippets:
+            # No source lines by default: snippet redaction is a pattern match
+            # and can miss a secret. Fingerprints are already computed.
+            f.snippet = ""
+        f.detail = redact_value(f.detail)
+        if f.suppressed:
+            f.suppressed = redact_value(f.suppressed)
+    for x in report.facts:
+        x.name, x.version, x.note = redact_value(x.name), redact_value(x.version), redact_value(x.note)
+    for u in report.unchecked:
+        u.what = redact_value(u.what)
     if baseline is not None:
         report.baseline_used = True
         current = {f.fingerprint for f in report.findings}

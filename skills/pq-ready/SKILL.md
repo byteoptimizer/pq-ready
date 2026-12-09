@@ -88,8 +88,9 @@ repo. Read three parts of the text report with care:
 - **findings** by tier, each with why it matters and what to do;
 - **could not check**: versions or settings the scanner could not decide.
   Resolve these by asking the user or checking the build, never by guessing;
-- **not opened**: key and certificate files. Ask the user to check their
-  algorithms; do not open them yourself.
+- **not opened**: keys, certificates, keystores, `.env` files and config
+  files named for secrets. Ask the user to check the algorithms of the key
+  and certificate files; do not open any of them yourself.
 
 Then list what a scanner cannot see: load balancers, CDNs, KMS and HSM keys,
 VPNs, SSH bastions, mail servers, mobile apps, partner APIs, backups. The

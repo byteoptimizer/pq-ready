@@ -22,7 +22,7 @@ the scanned tree.
 pq_scan.py [PATH] [--format text|json|sarif|cbom] [--output FILE]
            [--baseline FILE] [--write-baseline FILE]
            [--fail-on high|medium|low|never] [--exclude GLOB ...]
-           [--include-vendored] [--show-info] [--list-rules]
+           [--include-vendored] [--snippets] [--show-info] [--list-rules]
 ```
 
 Exit codes: 0 done, 1 a new unsuppressed finding at or above `--fail-on`, 2
@@ -90,7 +90,10 @@ pq_scan.py . --baseline pq-baseline.json --fail-on high --format sarif --output 
 ```
 
 Fingerprints use the rule, the file and the normalized line content (not the
-line number), so moving code around does not create "new" findings. A JSON
+line number), so moving code around does not create "new" findings. The line
+content is taken after snippet redaction (with or without `--snippets`), and
+only a short hash of it is stored, so a scanner update that hides more can
+change some fingerprints: write the baseline again after updating. A JSON
 report also works as a baseline. SARIF results carry `baselineState`.
 
 Example GitHub Actions step (no third-party actions needed to run it):
@@ -102,9 +105,9 @@ Example GitHub Actions step (no third-party actions needed to run it):
 
 ## Output formats
 
-- **text**: grouped by tier and rule, with reasons, fixes, snippets (secrets
-  and long values redacted), suppressed items, "could not check", inventory and
-  files not opened.
+- **text**: grouped by tier and rule, with reasons, fixes, snippets (only with
+  `--snippets`), suppressed items, "could not check", inventory and files not
+  opened.
 - **json**: everything, including facts, skipped files and fingerprints.
 - **sarif**: SARIF 2.1.0 for code scanning tools. Info findings are left out.
   Levels: high is `error`, medium `warning`, low `note`.
@@ -130,9 +133,54 @@ Skips: `node_modules`, `vendor`, build output, virtual environments and
 similar (unless `--include-vendored`), symlinks, binary and minified files,
 files over 2 MB (30 MB for lockfiles).
 
-Never opens: `.env` files (templates such as `.env.example` are read),
-private keys, certificates, keystores and similar. They are listed under
-"not opened" so a person can check them.
+Never opens:
+
+- `.env` files (templates such as `.env.example` are read);
+- private keys, certificates and keystores (`.pem`, `.key`, `.crt`, `.p12`,
+  `.jks` and similar), SSH keys (`id_rsa` and so on);
+- `credentials`, `.netrc`, `.pgpass`, `.htpasswd`;
+- config files named for secrets: `secrets` or `credentials` (optionally
+  with a leading dot and an environment such as `.prod`, `-dev` or `.local`)
+  ending in `.yaml`, `.yml`, `.toml`, `.json`, `.ini`, `.properties`, `.conf`
+  or `.cfg`, such as `secrets.toml` or `.secrets.prod.yaml`, plus
+  `database.yml` and `vault.yml`. Names that only contain the word, such as
+  `sealed-secrets-controller.yaml` or `secrets.example.yaml`, are read.
+
+They are listed under "not opened" so a person can check them. A file that is
+not a regular file (a FIFO or a device, for example) is skipped. A file or
+directory swapped for a symlink during the scan is not followed: the file is
+opened with `O_NOFOLLOW` where the system has it, and skipped if its real path
+is outside the scanned tree.
+
+Reports carry no full source lines by default: each finding has a file, a
+line, a rule and a fix, and the agent reads the code itself. Values the
+scanner read do appear: finding details (the setting a finding is about,
+which can be most of a directive line, such as `protocols tls1.2` or a
+`//go:debug` line), versions and names in the inventory, "could not check"
+items, and the reasons in your suppression comments. In those
+fields these are always hidden:
+
+- everything between `scheme://` and the last `@` of a URL (user, password or
+  a token used as the user name), and `user:password@` before `tcp(` or
+  `unix(`;
+- the rest of the text after a name containing `password`, `secret`,
+  `token`, `credential` or `api_key` (so `DB_PASSWORD` and `client_secret`
+  too) followed by `=`, `:` or `=>`, also inside quotes or escaped JSON;
+- the rest of the text after the word `Authorization`;
+- private key blocks.
+
+Some well-known token shapes (AWS access key IDs, GitHub, GitLab, Slack and
+Stripe tokens, OpenAI style `sk-` keys, `Bearer` and `Basic` credentials)
+are hidden too, best effort. The filter can also hide harmless text, such as
+a tag after an image named `tokenizer` or `myorg/token`. Do not put secrets in suppression
+comments.
+
+With `--snippets`, text and JSON reports add the finding's line, with every
+quoted string hidden except short ones made only of algorithm, cipher suite
+and protocol names (such as `"RS256"` or `"X25519MLKEM768"`), and runs of 40
+or more key-like characters hidden too. Snippet redaction is a pattern match
+and can miss a secret, so do not share a `--snippets` report outside your
+team.
 
 ## Rules
 
