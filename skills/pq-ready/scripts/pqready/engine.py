@@ -60,6 +60,7 @@ class Options:
     excludes: List[str] = field(default_factory=list)
     include_vendored: bool = False
     max_bytes: int = MAX_BYTES
+    snippets: bool = False  # keep the redacted source line in each finding
 
 
 @dataclass
@@ -567,9 +568,11 @@ def _postprocess(rel: str, res: FileResult, raw_lines: List[str], code_lines: Li
         test = is_test_path(rel) or any(a <= f.line <= b for a, b in test_ranges)
         if 0 < f.line <= len(raw_lines):
             f.snippet = snippet(raw_lines[f.line - 1])
+        if f.detail:
+            f.detail = snippet(f.detail)
         for ids, reason in sup.get(f.line, []):
             if f.rule_id in ids or "*" in ids:
-                f.suppressed = reason or "(no reason given)"
+                f.suppressed = snippet(reason) if reason else "(no reason given)"
                 break
         if test and f.tier in ("high", "medium"):
             f.context = "test"
@@ -646,6 +649,11 @@ def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]]
             f.reason += (" No package main was found in this module, so this is a library: the go.mod of "
                          "each program that imports it decides.")
     _fingerprints(report.findings)
+    if not opts.snippets:
+        # Reports carry no source code by default: redaction is a pattern
+        # match and can miss a secret. Fingerprints are already computed.
+        for f in report.findings:
+            f.snippet = ""
     if baseline is not None:
         report.baseline_used = True
         current = {f.fingerprint for f in report.findings}

@@ -36,6 +36,8 @@ def main(argv=None) -> int:
                    help="exit 1 when a new, unsuppressed finding at this tier or above exists (default: never)")
     p.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="skip paths matching this glob (repeatable)")
     p.add_argument("--include-vendored", action="store_true", help="also scan node_modules, vendor, build output and similar")
+    p.add_argument("--snippets", action="store_true",
+                   help="include the source line of each finding in text and JSON output (quoted strings and secrets redacted)")
     p.add_argument("--show-info", action="store_true", help="list info findings one by one in text output")
     p.add_argument("--list-rules", action="store_true", help="print the rule catalog and exit")
     args = p.parse_args(argv)
@@ -55,7 +57,8 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as exc:
             print("pq_scan: cannot read baseline %s: %s" % (args.baseline, exc), file=sys.stderr)
             return 2
-    report = engine.scan(args.path, engine.Options(excludes=args.exclude, include_vendored=args.include_vendored), baseline)
+    report = engine.scan(args.path, engine.Options(excludes=args.exclude, include_vendored=args.include_vendored,
+                                                snippets=args.snippets), baseline)
     name = os.path.basename(os.path.abspath(args.path)) or "project"
     if args.format == "json":
         text = output.to_json(report)

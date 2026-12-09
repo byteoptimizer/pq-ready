@@ -22,7 +22,7 @@ the scanned tree.
 pq_scan.py [PATH] [--format text|json|sarif|cbom] [--output FILE]
            [--baseline FILE] [--write-baseline FILE]
            [--fail-on high|medium|low|never] [--exclude GLOB ...]
-           [--include-vendored] [--show-info] [--list-rules]
+           [--include-vendored] [--snippets] [--show-info] [--list-rules]
 ```
 
 Exit codes: 0 done, 1 a new unsuppressed finding at or above `--fail-on`, 2
@@ -104,9 +104,9 @@ Example GitHub Actions step (no third-party actions needed to run it):
 
 ## Output formats
 
-- **text**: grouped by tier and rule, with reasons, fixes, snippets (secrets
-  and long values redacted), suppressed items, "could not check", inventory and
-  files not opened.
+- **text**: grouped by tier and rule, with reasons, fixes, snippets (only with
+  `--snippets`), suppressed items, "could not check", inventory and files not
+  opened.
 - **json**: everything, including facts, skipped files and fingerprints.
 - **sarif**: SARIF 2.1.0 for code scanning tools. Info findings are left out.
   Levels: high is `error`, medium `warning`, low `note`.
@@ -150,13 +150,16 @@ directory swapped for a symlink during the scan is not followed: the file is
 opened with `O_NOFOLLOW` where the system has it, and skipped if its real path
 is outside the scanned tree.
 
-Snippets in the text and JSON reports (SARIF and CBOM carry none) hide every
-quoted string except short ones made only of algorithm, cipher suite and
-protocol names (such as `"RS256"`, `"ECDHE-RSA-AES128-GCM-SHA256"` or
-`"X25519MLKEM768"`). They also hide private key blocks, unquoted values
-assigned to names such as `password`, `secret`, `token` or `api_key`,
-passwords in URLs and DSNs (`user:password@`), `Bearer` and `Basic`
-credentials, and any run of 40 or more key-like characters.
+Reports carry no source code by default: each finding has a file, a line, a
+rule and a fix, and the agent reads the code itself. With `--snippets`, text
+and JSON reports add the finding's line, with every quoted string hidden
+except short ones made only of algorithm, cipher suite and protocol names
+(such as `"RS256"` or `"X25519MLKEM768"`), and with private key blocks,
+unquoted values after names such as `password` or `token`, passwords in URLs,
+`Bearer` and `Basic` credentials and runs of 40 or more key-like characters
+hidden too. This redaction is a pattern match and can miss a secret, so do not
+share a `--snippets` report outside your team. Details and suppression reasons
+get the same redaction.
 
 ## Rules
 

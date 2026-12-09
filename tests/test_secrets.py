@@ -142,22 +142,48 @@ class RedactionTest(unittest.TestCase):
                      'GODEBUG: "tlsmlkem=0"']:
             self.assertEqual(engine.snippet(line), line)
 
-    def test_reports_do_not_contain_the_secret(self):
+    def render_all(self, rep):
+        return [output.to_text(rep, show_info=True), output.to_json(rep),
+                output.to_sarif(rep), output.to_cbom(rep, "app")]
+
+    def scan_app(self, source, opts=None):
         d = tempfile.mkdtemp()
-        try:
-            with open(os.path.join(d, "app.py"), "w") as fh:
-                fh.write('import jwt\n\ntok = jwt.encode({"a": 1}, "TopSecretValue", algorithm="RS256")\n')
-            rep = engine.scan(d)
-            self.assertTrue(rep.findings, "expected a JOSE finding on the line")
-            rendered = [output.to_text(rep, show_info=True), output.to_json(rep),
-                        output.to_sarif(rep), output.to_cbom(rep, "app")]
-            for text in rendered:
-                self.assertNotIn("TopSecretValue", text)
-            # The snippet keeps the algorithm, which is what the finding is about.
-            self.assertIn('algorithm="RS256"', rendered[0])
-            self.assertIn('algorithm=\\"RS256\\"', rendered[1])
-        finally:
-            shutil.rmtree(d)
+        self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "app.py"), "w") as fh:
+            fh.write(source)
+        rep = engine.scan(d, opts)
+        self.assertTrue(rep.findings, "expected a finding")
+        return rep
+
+    APP = 'import jwt\n\ntok = jwt.encode({"a": 1}, "TopSecretValue", algorithm="RS256")\n'
+
+    def test_reports_carry_no_source_by_default(self):
+        rep = self.scan_app(self.APP)
+        for text in self.render_all(rep):
+            self.assertNotIn("TopSecretValue", text)
+            self.assertNotIn("jwt.encode", text)
+
+    def test_snippets_option_redacts(self):
+        rep = self.scan_app(self.APP, engine.Options(snippets=True))
+        rendered = self.render_all(rep)
+        for text in rendered:
+            self.assertNotIn("TopSecretValue", text)
+        # The snippet keeps the algorithm, which is what the finding is about.
+        self.assertIn('algorithm="RS256"', rendered[0])
+        self.assertIn('algorithm=\\"RS256\\"', rendered[1])
+
+    def test_fingerprints_do_not_depend_on_snippets(self):
+        a = self.scan_app(self.APP)
+        b = self.scan_app(self.APP, engine.Options(snippets=True))
+        self.assertEqual([f.fingerprint for f in a.findings], [f.fingerprint for f in b.findings])
+
+    def test_suppression_reason_is_redacted(self):
+        src = ('import jwt\n\n# pq-ready: ignore[*] password=hunter2xyz\n'
+               'tok = jwt.encode({"a": 1}, k, algorithm="RS256")\n')
+        rep = self.scan_app(src)
+        self.assertTrue(rep.findings[0].suppressed)
+        for text in self.render_all(rep):
+            self.assertNotIn("hunter2xyz", text)
 
 
 if __name__ == "__main__":

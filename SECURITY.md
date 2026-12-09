@@ -25,8 +25,9 @@ Security problems in the skill and its scripts, for example:
   secrets), following a symlink inside the tree it scans, using the network,
   or writing inside the scanned tree anything other than the `--output` or
   `--write-baseline` file you named.
-- A secret of a kind the redaction says it hides (see the same file) showing
-  up in a report.
+- Source code or a secret showing up in a report made without `--snippets`.
+  With `--snippets`, the redaction is best effort; a secret it misses is a
+  normal bug, so please open a normal issue for it without the secret.
 - `pq_probe.py` contacting a host other than the one it was given (or the
   addresses that name resolves to), or a port other than the one given or the
   documented default for the check (443 for TLS, 25, 143 or 110 for STARTTLS,
