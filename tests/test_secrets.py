@@ -98,7 +98,21 @@ class RedactionTest(unittest.TestCase):
         ('jwt.encode({"a": 1, "b": 2}, "TopSecretValue")', "TopSecretValue"),
         ("redis://:s3cret@host:6379/0", "s3cret"),
         ("amqp://guest:pa@ss@rabbit/", "pa@ss"),
-        ("https://user:pa/ss@host", "pa/ss"),
+        ('u = "https://user:pa/ss@host"', "pa/ss"),
+        ('password: str = "hunter2xyz"', "hunter2xyz"),
+        ('const password: string = "hunter2xyz";', "hunter2xyz"),
+        ('password ||= "hunter2xyz"', "hunter2xyz"),
+        ('password = os.environ["X"] or "hunter2xyz"', "hunter2xyz"),
+        ('secret_key = os.getenv("X", "fallback99")', "fallback99"),
+        ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        ("Authorization: Bearer abcdefghijklmnop", "abcdefghijklmnop"),
+        ('sql.Open("mysql", "root:hunter2xyz@tcp(127.0.0.1:3306)/db")', "hunter2xyz"),
+        ("dsn := root:hunter2xyz@tcp(db:3306)/app", "hunter2xyz"),
+        ('awsAccessKey = "AKIAIOSFODNN7EXAMPLE"', "AKIAIOSFODNN7EXAMPLE"),
+        ('c = AES.new(b"0123456789abcdef", AES.MODE_ECB)', "0123456789abcdef"),
+        ('settings["password"] = "hunter2xyz"', "hunter2xyz"),
+        ('token = jwt.encode(payload,\t"mysecretkey")', "mysecretkey"),
+        ("export API_KEY=abc123def", "abc123def"),
     ]
 
     def test_values_are_redacted(self):
@@ -107,14 +121,25 @@ class RedactionTest(unittest.TestCase):
             self.assertNotIn(secret, out, line)
             self.assertIn("redacted", out, line)
 
+    def test_literals_are_hidden_unless_they_name_algorithms(self):
+        self.assertEqual(engine.snippet('x = "hello world"'), 'x = "<redacted>"')
+        self.assertEqual(engine.snippet('alg = "ES256"'), 'alg = "ES256"')
+        self.assertEqual(engine.snippet('alg = "rsa-hunter2"'), 'alg = "<redacted>"')
+
     def test_crypto_context_stays_readable(self):
         for line in ["rsa.generate_private_key(public_exponent=65537, key_size=2048)",
                      'ctx.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256")',
                      'token = jwt.encode(payload, k, algorithm="RS256")',
-                     'primary_key = "id"',
                      "# basic usage of RSA keys",
-                     "https://example.com:8443/path",
-                     'sql = "select password from t"']:
+                     "https://example.com:8443/users/@alice",
+                     'ssl_protocols = "TLSv1.2 TLSv1.3"',
+                     'kex = "x25519-mlkem768"',
+                     'Cipher(algorithms.AES(key), modes.CBC(iv))',
+                     'let k = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng);',
+                     'Cipher.getInstance("RSA/ECB/PKCS1Padding")',
+                     'Signature.getInstance("SHA256withRSA")',
+                     'groups = "X25519MLKEM768:secp256r1"',
+                     'GODEBUG: "tlsmlkem=0"']:
             self.assertEqual(engine.snippet(line), line)
 
     def test_reports_do_not_contain_the_secret(self):

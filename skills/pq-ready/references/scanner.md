@@ -150,11 +150,12 @@ directory swapped for a symlink during the scan is not followed: the file is
 opened with `O_NOFOLLOW` where the system has it, and skipped if its real path
 is outside the scanned tree.
 
-Snippets in every output format hide private key blocks, values assigned to
-names such as `password`, `secret`, `token` or `api_key`, quoted values of
-`key` and secret-like `*_key` names (`signing_key`, `hmac_key` and so on), the
-key argument of `jwt.encode`, `jwt.sign` and similar calls when it is a
-literal, passwords in URLs (`user:password@`), `Bearer` and `Basic`
+Snippets in the text and JSON reports (SARIF and CBOM carry none) hide every
+quoted string except short ones made only of algorithm, cipher suite and
+protocol names (such as `"RS256"`, `"ECDHE-RSA-AES128-GCM-SHA256"` or
+`"X25519MLKEM768"`). They also hide private key blocks, unquoted values
+assigned to names such as `password`, `secret`, `token` or `api_key`,
+passwords in URLs and DSNs (`user:password@`), `Bearer` and `Basic`
 credentials, and any run of 40 or more key-like characters.
 
 ## Rules

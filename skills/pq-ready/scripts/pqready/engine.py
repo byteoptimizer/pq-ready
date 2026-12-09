@@ -73,6 +73,7 @@ class Report:
     skipped: Dict[str, List[str]] = field(default_factory=dict)
     baseline_used: bool = False
     baseline_absent: int = 0
+    real_root: str = ""
     version: str = VERSION
 
 
@@ -188,16 +189,17 @@ def walk(root: str, opts: Options, report: Report) -> Iterable[Tuple[str, str, T
         for fn in sorted(filenames):
             rel = rel_dir + fn
             full = os.path.join(dirpath, fn)
+            if any(fnmatch.fnmatch(rel, g) for g in opts.excludes):
+                continue
             try:
                 st = os.lstat(full)
-            except OSError:
+            except OSError as exc:
+                report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
                 continue
             if stat.S_ISLNK(st.st_mode):
                 continue
             if not stat.S_ISREG(st.st_mode):
                 report.skipped.setdefault("not a regular file", []).append(rel)
-                continue
-            if any(fnmatch.fnmatch(rel, g) for g in opts.excludes):
                 continue
             if _is_secret(fn):
                 report.not_opened.append(rel)
@@ -221,13 +223,22 @@ def _read(full: str, rel: str, kind: str, opts: Options, report: Report) -> Opti
     with os.fdopen(fd, "rb") as fh:
         # O_NOFOLLOW covers only the last path part. If a directory on the way
         # was swapped for a symlink, the real path leaves the scan root.
-        base = os.path.realpath(report.root)
+        # The inode check catches a directory swapped back after the open.
+        base = report.real_root or os.path.realpath(report.root)
         real = os.path.realpath(full)
-        if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
+        try:
+            st = os.fstat(fh.fileno())
+            inside = real == base or real.startswith(base.rstrip(os.sep) + os.sep)
+            if inside:
+                at_path = os.stat(real)
+                inside = (at_path.st_dev, at_path.st_ino) == (st.st_dev, st.st_ino)
+        except OSError as exc:
+            report.skipped.setdefault("could not read", []).append("%s (%s)" % (rel, exc.__class__.__name__))
+            return None
+        if not inside:
             report.skipped.setdefault("moved outside the scanned tree", []).append(rel)
             return None
         try:
-            st = os.fstat(fh.fileno())
             if not stat.S_ISREG(st.st_mode):
                 report.skipped.setdefault("not a regular file", []).append(rel)
                 return None
@@ -443,78 +454,68 @@ def scan_file(rel: str, text: str, kind: Tuple[str, str], go_main_dirs: Set[str]
 
 
 # --------------------------------------------------------------- post-processing
-# A quoted literal: optional b/r/u/f prefix, triple or single quotes, escapes,
-# and a value left open at the end of the line.
-_Q = (r"[bBrRuUfF]{0,2}(?:\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)"
-      r"|\"(?:\\.|[^\"\\])*(?:\"|$)|'(?:\\.|[^'\\])*(?:'|$)|`(?:\\.|[^`\\])*(?:`|$))")
-_OP = r"[\"']?\s*(?:=>|[!:=]?==?|:)\s*"
-_BARE = r"(?![\w.$]+\s*\()[^\s\"'`,;)]+"
-REDACT = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "<private key material redacted>"),
-    # user:password@ in URLs and DSNs (the password may hold / or @)
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@\"'`]*:)[^\s\"'`]*?@(?=[^\s@/\"'`]*(?:[/\s?#\"'`]|$))"),
-     r"\1<redacted>@"),
-    # Authorization headers: a token of 8 or more characters with a digit or symbol
-    (re.compile(r"(?i)\b(bearer|basic)\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}"), r"\1 <redacted>"),
-    # password = "...", api_key: '...', token => "...", and similar, quoted or
-    # bare; a bare function call (token = jwt.encode(...)) is left readable
-    (re.compile(r"(?i)((?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
-                + _OP + ")(?:" + _Q + "|" + _BARE + ")"), r"\1<redacted>"),
-    # key = "..." and secret-like *_key = "..." when the value is quoted
-    # (key_size=2048 and primary_key = "id" stay readable)
-    (re.compile(r"(?i)((?:\b|_)(?:(?:signing|secret|private|hmac|api|access|encryption|master|client|jwt|aes|session)"
-                r"[_-]?key|(?<![\w-])key)" + _OP + ")" + _Q), r"\1<redacted>"),
-    (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
-]
-_JWT_CALL = re.compile(r"(?i)\bjwt\.(?:encode|decode|sign|verify)\s*\(")
-_QUOTED = re.compile(_Q)
+# Snippets hide every quoted literal (optional b/r/u/f prefix, triple quotes,
+# escapes, a value left open at the end of the line), except short ones made
+# only of algorithm, cipher suite and protocol names, such as "RS256" or
+# "ECDHE-RSA-AES128-GCM-SHA256", which are what a finding is about.
+_Q = re.compile(r"[bBrRuUfF]{0,2}(?:\"\"\".*?(?:\"\"\"|$)|'''.*?(?:'''|$)"
+                r"|\"(?:\\.|[^\"\\])*(?:\"|$)|'(?:\\.|[^'\\])*(?:'|$)|`(?:\\.|[^`\\])*(?:`|$))")
+# One token is a run of these words and numbers, such as SHA256withRSA,
+# X25519MLKEM768 or PKCS1Padding.
+_CRYPTO_TOKEN = re.compile(
+    r"(?i)^(?:rsa|dsa|ecdsa|ecdhe|ecdh|dhe|dh|edh|eddsa|ed25519|ed448|x25519|x448|secp|prime|curve|brainpool|"
+    r"aes|des|ede|rc4|chacha|poly|gcm|cbc|ecb|ctr|ccm|cfb|ofb|sha|md5|hmac|hkdf|pbkdf|scrypt|argon|bcrypt|"
+    r"oaep|pss|pkcs|mgf|padding|no|tls|tlsv|ssl|sslv|dtls|hs|rs|es|ps|none|mlkem|kyber|mldsa|slhdsa|ml|kem|kex|slh|"
+    r"dsa|null|aead|with|and|alg|enc|elb|security|policy|cipher|ciphers|groups|curves|named|"
+    r"encrypt|decrypt|sign|verify|derive|bits|wrap|unwrap|key|[a-z]?\d+|[rkv]\d+)+$")
+_CRYPTO_SINGLE = {"p", "r", "k", "v", "x"}
+_PREFIX = "bBrRuUfF"
 
 
-def _literal_at(s: str, i: int) -> int:
-    """End of the quoted literal starting at s[i], or -1 if none starts there."""
-    if s[i] not in "\"'`bBrRuUfF" or (i and (s[i - 1].isalnum() or s[i - 1] == "_")):
-        return -1
-    m = _QUOTED.match(s, i)
-    return m.end() if m and m.group(0).lstrip("bBrRuUfF")[:1] in "\"'`" else -1
+def _keep_literal(lit: str) -> bool:
+    body = lit.lstrip(_PREFIX).strip("\"'`")
+    if not body or len(body) > 48:
+        return not body
+    tokens = [t for t in re.split(r"[-_:.+/ =,]+", body) if t]
+    return bool(tokens) and all(t.lower() in _CRYPTO_SINGLE or _CRYPTO_TOKEN.match(t) for t in tokens)
 
 
-def _redact_jwt_key(s: str) -> str:
-    """Hide the second argument of jwt.encode/decode/sign/verify when it is a literal."""
-    out, pos = [], 0
-    for m in _JWT_CALL.finditer(s):
-        if m.start() < pos:
+def _redact_literals(s: str) -> str:
+    out, i = [], 0
+    for m in _Q.finditer(s):
+        lit = m.group(0)
+        if not lit.lstrip(_PREFIX)[:1] in "\"'`":
+            continue  # matched only prefix letters
+        if m.start() and (s[m.start() - 1].isalnum() or s[m.start() - 1] == "_") and lit[0] in _PREFIX:
             continue
-        i, depth = m.end(), 0
-        while i < len(s):  # skip the first argument, honouring brackets and quotes
-            end = _literal_at(s, i)
-            if end > 0:
-                i = end
-                continue
-            c = s[i]
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                if depth == 0:
-                    break
-                depth -= 1
-            elif c == "," and depth == 0:
-                break
-            i += 1
-        if i >= len(s) or s[i] != ",":
+        if _keep_literal(lit):
             continue
-        j = i + 1
-        while j < len(s) and s[j] == " ":
-            j += 1
-        end = _literal_at(s, j) if j < len(s) else -1
-        if end > 0:
-            out.append(s[pos:j] + '"<redacted>"')
-            pos = end
-    out.append(s[pos:])
+        q = lit.lstrip(_PREFIX)[0]
+        out.append(s[i:m.start()] + q + "<redacted>" + q)
+        i = m.end()
+    out.append(s[i:])
     return "".join(out)
 
 
+# Unquoted values: these run after quoted literals are hidden.
+REDACT = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "<private key material redacted>"),
+    # user:password@ in URLs and DSNs
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@\"'`]*:)[^\s\"'`/]*?@"), r"\1<redacted>@"),
+    (re.compile(r"(?i)\b([\w.-]+:)[^\s\"'`/@]+@(?=(?:tcp|unix)\()"), r"\1<redacted>@"),
+    # Authorization credentials
+    (re.compile(r"(?i)\b(bearer|basic)\s+(?!(?:auth\w*|usage|access|example|token|scheme|realm|of|the|and|for|is|to)\b)"
+                r"[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
+    # password=abc, --token abc, API_KEY: abc and similar (not a function call)
+    (re.compile(r"(?i)((?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
+                r"[\"'\]]*\s*(?:=>|\|\|=|\?\?=|[!:=+]?==?|(?<!:):(?!:))\s*)(?![\w.$]+\s*\()(?![\"'`])[^\s\"'`,;)]+"),
+     r"\1<redacted>"),
+    (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
+]
+
+
 def snippet(line: str) -> str:
-    s = _redact_jwt_key(line.strip())
+    s = _redact_literals(line.strip())
     for rx, rep in REDACT:
         s = rx.sub(rep, s)
     return s if len(s) <= 160 else s[:157] + "..."
@@ -612,6 +613,7 @@ def baseline_document(report: Report) -> Dict[str, object]:
 def scan(root: str, opts: Optional[Options] = None, baseline: Optional[Set[str]] = None) -> Report:
     opts = opts or Options()
     report = Report(root=root)
+    report.real_root = os.path.realpath(root)
     go_main_dirs: Set[str] = set()
     gomods: List[Tuple[str, Finding]] = []
     cargo_manifests: Dict[str, str] = {}  # Cargo.toml path -> text

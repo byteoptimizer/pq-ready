@@ -26,7 +26,7 @@ Security problems in the skill and its scripts, for example:
   or writing inside the scanned tree anything other than the `--output` or
   `--write-baseline` file you named.
 - A secret of a kind the redaction says it hides (see the same file) showing
-  up in a report (text, JSON, SARIF or CBOM).
+  up in a report.
 - `pq_probe.py` contacting a host other than the one it was given (or the
   addresses that name resolves to), or a port other than the one given or the
   documented default for the check (443 for TLS, 25, 143 or 110 for STARTTLS,
