@@ -212,6 +212,17 @@ class RedactionTest(unittest.TestCase):
             ("https://0123456789abcdef0123456789abcdef01234567@github.com/o/r.git", "0123456789abcdef"),
             ("Authorization: bearer abcdefghijklmnop", "abcdefghijklmnop"),
             ("-----BEGIN PRIVATE KEY----- MIIEow", "MIIEow"),
+            ("-----BEGIN PGP PRIVATE KEY BLOCK----- lQOYBF", "lQOYBF"),
+            ("DB_PASSWORD=hunter2xyz", "hunter2xyz"),
+            ("client_secret: hunter2xyz", "hunter2xyz"),
+            ("aws_secret_access_key = hunter2xyz", "hunter2xyz"),
+            ("https://x.test/cb?access_token=hunter2xyz", "hunter2xyz"),
+            ("X-Api-Key: hunter2xyz", "hunter2xyz"),
+            ("dbPassword=hunter2xyz", "hunter2xyz"),
+            ("Authorization: Negotiate YIIGhgYJKoZIhvcSAQICAQBuggZ1", "YIIGhgYJ"),
+            ('"Authorization": ["Bearer abcdefghijklmnop"]', "abcdefghijklmnop"),
+            ("Authorization => 'Bearer abcdefghijkl'", "abcdefghijkl"),
+            ("sk-proj-abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnop"),
         ]
         for text, secret in cases:
             self.assertNotIn(secret, engine.redact_value(text), text)

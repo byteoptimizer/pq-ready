@@ -160,14 +160,17 @@ fields these are always hidden:
 - everything between `scheme://` and the last `@` of a URL (user, password or
   a token used as the user name), and `user:password@` before `tcp(` or
   `unix(`;
-- the rest of the value after a name such as `password`, `secret`, `token`,
-  `credential` or `api_key` followed by `=` or `:`;
-- the value of an `Authorization` header;
+- the rest of the text after a name containing `password`, `secret`,
+  `token`, `credential` or `api_key` (so `DB_PASSWORD` and `client_secret`
+  too) followed by `=`, `:` or `=>`;
+- the rest of the text after an `Authorization` header name;
 - private key blocks.
 
 Some well-known token shapes (AWS access key IDs, GitHub, GitLab, Slack and
-Stripe tokens, `Bearer` and `Basic` credentials) are hidden too, best effort.
-Do not put secrets in suppression comments.
+Stripe tokens, OpenAI style `sk-` keys, `Bearer` and `Basic` credentials)
+are hidden too, best effort. The filter can also hide harmless text, such as
+a tag after an image named `tokenizer`. Do not put secrets in suppression
+comments.
 
 With `--snippets`, text and JSON reports add the finding's line, with every
 quoted string hidden except short ones made only of algorithm, cipher suite

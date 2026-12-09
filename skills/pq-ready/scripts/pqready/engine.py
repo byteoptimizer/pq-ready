@@ -502,28 +502,32 @@ def _redact_literals(s: str) -> str:
 # could-not-check items, suppression reasons) and in snippets.
 _NAME = r"(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key)\w*"
 _OP = r"[\"'\]]*\s*(?:=>|\|\|=|\?\?=|[!:=+]?==?|(?<!:):(?!:))\s*"
+# A secret name anywhere in a word (DB_PASSWORD, client_secret, dbPassword),
+# but not right after a / as in the image myorg/token:1.2. Its value is
+# hidden to the end of the text.
+_NAME_START = r"(?<!/)"
+_NAME_VALUE = (re.compile(r"(?i)(" + _NAME_START + _NAME + _OP + r")\S.*"), r"\1<redacted>")
 SECRET_PATTERNS = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "<private key material redacted>"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----.*"), "<private key material redacted>"),
     # Everything between scheme:// and the last @ of the same word (user,
     # password, or a token used as the user name)
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)\S*@"), r"\1<redacted>@"),
     # DSNs without a scheme: user:password@tcp(...) or @unix(...)
     (re.compile(r"(?i)\b([\w.-]+:)\S*@(?=(?:tcp|unix)\()"), r"\1<redacted>@"),
-    # A value after a secret name, to the end of the text
-    (re.compile(r"(?i)((?<![/\w-])" + _NAME + _OP + r")\S.*"), r"\1<redacted>"),
-    # Anything after an Authorization header name
-    (re.compile(r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token)\s+)?)[^\s\"']+"), r"\1<redacted>"),
+    _NAME_VALUE,
+    # Everything after an Authorization header name
+    (re.compile(r"(?i)(\bauthorization[\"']?\s*(?:=>|[:=])\s*)\S.*"), r"\1<redacted>"),
     # Best effort: other Authorization credentials and well-known token shapes
     (re.compile(r"\b([Bb]earer|[Bb]asic|BEARER|BASIC)\s+(?=\S*(?:[0-9+/=]|[a-z][A-Z]|[A-Z][a-z]))[A-Za-z0-9._~+/=-]{8,}"),
      r"\1 <redacted>"),
     (re.compile(r"(?:(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z]))"
                 r"|\b(?:gh[pousr]_|github_pat_|gl(?:pat|rt|dt|ptt|oas)-|xox[a-z]-|xapp-|[sr]k_(?:live|test)_|whsec_)[A-Za-z0-9_-]{8,}"
-                r"|\bsk-[A-Za-z0-9]{20,}|hooks\.slack\.com/services/\S+"), "<redacted>"),
+                r"|\bsk-[A-Za-z0-9_-]{20,}|hooks\.slack\.com/services/\S+"), "<redacted>"),
 ]
 # In a source line, a function call after the name (token = jwt.encode(...))
 # is code, not a secret, so it stays readable; quoted values are already hidden.
-_CODE_VALUE = (re.compile(r"(?i)((?<![/\w-])" + _NAME + _OP + r")(?![\w.$]+\s*\()(?![\"'`])[^\s\"'`,;)]+"), r"\1<redacted>")
-REDACT = [_CODE_VALUE if p is SECRET_PATTERNS[3] else p for i, p in enumerate(SECRET_PATTERNS)] + [
+_CODE_VALUE = (re.compile(r"(?i)(" + _NAME_START + _NAME + _OP + r")(?![\w.$]+\s*\()(?![\"'`])\S.*"), r"\1<redacted>")
+REDACT = [_CODE_VALUE if p is _NAME_VALUE else p for p in SECRET_PATTERNS] + [
     (re.compile(r"[A-Za-z0-9+/=_-]{40,}"), "<long value redacted>"),
 ]
 

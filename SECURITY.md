@@ -25,12 +25,12 @@ Security problems in the skill and its scripts, for example:
   secrets), following a symlink inside the tree it scans, using the network,
   or writing inside the scanned tree anything other than the `--output` or
   `--write-baseline` file you named.
-- A report made without `--snippets` showing a source line, or any report
-  showing a secret of a kind the "always hidden" list in `scanner.md` covers
-  (URL credentials, a value after `password=` or `token:` and similar, an
-  `Authorization` header value, a private key block). Other secrets that get
-  through, such as in a `--snippets` line, are a normal bug: open a normal
-  issue, without the secret.
+- A report made without `--snippets` showing a source line, or showing a
+  secret of a kind the "always hidden" list in `scanner.md` covers (URL
+  credentials, a value after `password=` or `token:` and similar, an
+  `Authorization` header value, a private key block). Secrets that get
+  through in a `--snippets` line, or in a best-effort shape, are a normal
+  bug: open a normal issue, without the secret.
 - `pq_probe.py` contacting a host other than the one it was given (or the
   addresses that name resolves to), or a port other than the one given or the
   documented default for the check (443 for TLS, 25, 143 or 110 for STARTTLS,
